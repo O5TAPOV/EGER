@@ -1,0 +1,29 @@
+# Сервер: HTTPS для EGER через Caddy. Запуск:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# У .env потрібні EGER_DOMAIN (домен, що вказує на IP сервера) і FORWARD_LIMIT=2.
+services:
+  eger-frontend:
+    # Назовні фронтенд не відкривається: увесь трафік іде через Caddy.
+    ports: !reset []
+
+  eger-caddy:
+    image: caddy:2
+    container_name: eger-caddy
+    restart: unless-stopped
+    environment:
+      EGER_DOMAIN: ${EGER_DOMAIN:?Задайте EGER_DOMAIN у .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - eger-caddy-data:/data
+      - eger-caddy-config:/config
+    networks:
+      - eger-net
+    depends_on:
+      - eger-frontend
+
+volumes:
+  eger-caddy-data:
+  eger-caddy-config:

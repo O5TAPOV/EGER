@@ -176,23 +176,25 @@ public class GradeBookTests
     }
 
     [Theory]
-    [InlineData(100, "A")]
-    [InlineData(90, "A")]
-    [InlineData(89, "B")]
-    [InlineData(80, "B")]
-    [InlineData(79, "C")]
-    [InlineData(75, "C")]
-    [InlineData(74, "D")]
-    [InlineData(60, "D")]
-    [InlineData(59, "E")]
-    [InlineData(50, "E")]
-    [InlineData(49, "FX")]
-    [InlineData(35, "FX")]
-    [InlineData(34, "F")]
-    [InlineData(0, "F")]
-    public void Band_boundaries_follow_ects_table(int total, string letter)
+    [InlineData(100, "A", 5)]
+    [InlineData(90, "A", 5)]
+    [InlineData(89, "B", 4)]
+    [InlineData(80, "B", 4)]
+    [InlineData(79, "C", 4)]
+    [InlineData(75, "C", 4)]
+    [InlineData(74, "D", 3)]
+    [InlineData(60, "D", 3)]
+    [InlineData(59, "E", 3)]
+    [InlineData(50, "E", 3)]
+    [InlineData(49, "FX", 2)]
+    [InlineData(35, "FX", 2)]
+    [InlineData(34, "F", 2)]
+    [InlineData(0, "F", 2)]
+    public void Band_boundaries_follow_ects_table(int total, string letter, int nationalScore)
     {
-        Assert.Equal(letter, GradeBook.BandFor(total).Letter);
+        var band = GradeBook.BandFor(total);
+        Assert.Equal(letter, band.Letter);
+        Assert.Equal(nationalScore, band.NationalScore);
     }
 
     [Theory]

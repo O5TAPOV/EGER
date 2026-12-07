@@ -1,6 +1,6 @@
 # EGER
 
-Навчальна система оцінювання та звітності (Educational Grade Evaluation & Reporting).
+Інформаційна система «Деканат»: електронне оцінювання та навчальні записи (Electronic Grading and Educational Records).
 
 Стек: ASP.NET Core 8, MongoDB 7, Redis, React (Vite), Nginx. Чотири сервіси в одній мережі `eger-net`: `eger-mongo`, `eger-redis`, `eger-backend`, `eger-frontend`.
 
@@ -8,11 +8,11 @@
 
 Команда `docker` з’являється лише після встановлення [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/). На Windows під час інсталяції залиш WSL 2, запусти Docker Desktop і дочекайся статусу **Running**. Потім закрий термінал і відкрий новий, інакше PowerShell напише, що `docker` не розпізнано.
 
-Запускати з кореня репозиторію — там, де лежить `docker-compose.yml`. Якщо цього файлу немає, ти не на гілці з застосунком:
+Запускати з кореня репозиторію — там, де лежить `docker-compose.yml`:
 
 ```powershell
-git fetch origin
-git checkout cursor/eger-full-stack-81c7
+git clone https://github.com/O5TAPOV/EGER.git
+cd EGER
 copy .env.example .env
 docker compose up --build
 ```
@@ -31,6 +31,22 @@ docker compose up --build
 Перед першим запуском задайте в `.env` змінні `JWT_SECRET` (щонайменше 32 символи, наприклад `openssl rand -base64 48`) і `SEED_ADMIN_PASSWORD`. Без них Compose не стартує, а демонстраційний ключ JWT поза режимом Development сервер відхиляє.
 
 Під час старту API створює індекси в базі `EgerDb` і обліковий запис адміністратора, якщо його ще немає.
+
+## Розгортання на сервері
+
+Щоб систему можна було відкрити за посиланням, без Docker і віртуальної машини в користувача, її запускають на будь-якому Linux-сервері з публічною IP-адресою (наприклад, Oracle Cloud Always Free). Перед фронтендом стає Caddy, який сам отримує HTTPS-сертифікат Let's Encrypt.
+
+1. Отримай доменне ім'я, що вказує на IP сервера (наприклад, безкоштовний піддомен DuckDNS).
+2. Відкрий на сервері вхідні порти 80 і 443 (у хмарі — ще й у правилах мережі).
+3. Встанови Docker, скопіюй репозиторій і `.env`. Окрім звичайних змінних, задай `EGER_DOMAIN=<твій домен>` і `FORWARD_LIMIT=2`.
+4. Запусти:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+Система буде доступна за адресою `https://<EGER_DOMAIN>`. Порт 8080 у цьому режимі назовні не відкривається. HTTPS обов’язковий, бо через сторінку входу передаються паролі й коди 2FA.
+
 
 ## Облікові записи
 

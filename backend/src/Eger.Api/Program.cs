@@ -48,6 +48,7 @@ BindEnv(builder, "CORS_ORIGINS", "Cors:Origins");
 BindEnv(builder, "SEED_ADMIN_EMAIL", "Seed:AdminEmail");
 BindEnv(builder, "SEED_ADMIN_PASSWORD", "Seed:AdminPassword");
 BindEnv(builder, "SWAGGER_ENABLED", "Swagger:Enabled");
+BindEnv(builder, "FORWARD_LIMIT", "ForwardedHeaders:ForwardLimit");
 
 var jwtSecret = builder.Configuration["Jwt:Secret"] ?? "";
 if (Encoding.UTF8.GetByteCount(jwtSecret) < 32)
@@ -179,6 +180,10 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
     options.KnownNetworks.Clear();
     options.KnownProxies.Clear();
+    // Скільки проксі стоїть перед бекендом: 1 — лише nginx фронтенду,
+    // 2 — ще й Caddy на сервері (docker-compose.prod.yml). Від цього залежить,
+    // чию адресу бачить обмеження частоти входів.
+    options.ForwardLimit = builder.Configuration.GetValue("ForwardedHeaders:ForwardLimit", 1);
 });
 
 // Не більше 10 спроб входу або перевірки коду за хвилину з однієї адреси.

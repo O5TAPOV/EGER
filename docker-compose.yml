@@ -80,6 +80,7 @@ services:
       Seed__AdminEmail: ${SEED_ADMIN_EMAIL:-admin@eger.ua}
       Seed__AdminPassword: ${SEED_ADMIN_PASSWORD:?Задайте SEED_ADMIN_PASSWORD у .env}
       Swagger__Enabled: ${SWAGGER_ENABLED:-false}
+      ForwardedHeaders__ForwardLimit: ${FORWARD_LIMIT:-1}
     # Порт бекенда назовні не відкривається: усі запити йдуть через nginx (eger-frontend).
     # Інакше клієнт міг би звернутися напряму, підставити свій X-Forwarded-For і обійти ліміт спроб входу.
     healthcheck:

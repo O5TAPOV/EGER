@@ -1,0 +1,6 @@
+# Caddy сам отримує й поновлює сертифікат Let's Encrypt для EGER_DOMAIN.
+# Вхідний X-Forwarded-For від клієнта Caddy не довіряє і ставить справжню адресу.
+{$EGER_DOMAIN} {
+	encode gzip
+	reverse_proxy eger-frontend:80
+}
