@@ -61,9 +61,7 @@ public class AcademicService
         var subject = await _subjects.GetByIdAsync(subjectId, ct)
             ?? throw new AppException(404, "Дисципліну не знайдено");
         var settings = await _settings.GetAsync(ct);
-        var grades = (await _grades.GetByStudentAsync(student.Id, ct))
-            .Where(grade => grade.SubjectId == subject.Id)
-            .ToList();
+        var grades = await _grades.GetByStudentSubjectAsync(student.Id, subject.Id, ct);
         var standing = GradeBook.Evaluate(grades, settings);
         var names = await ProfessorNameMapAsync(grades.Select(grade => grade.ProfessorId).Concat(subject.ProfessorIds), ct);
 
@@ -115,7 +113,7 @@ public class AcademicService
         var students = (await _students.GetByGroupAsync(group.Trim(), ct))
             .OrderBy(student => student.FullName, StringComparer.CurrentCulture)
             .ToList();
-        var grades = await _grades.GetBySubjectAsync(subject.Id, ct);
+        var grades = await _grades.GetBySubjectForStudentsAsync(subject.Id, students.Select(student => student.Id), ct);
         var names = await ProfessorNameMapAsync(subject.ProfessorIds.Concat(grades.Select(grade => grade.ProfessorId)), ct);
         var rows = new List<StatementStudentResponse>();
         var scored = new List<int>();
@@ -175,14 +173,16 @@ public class AcademicService
 
         var settings = await _settings.GetAsync(ct);
         var subjects = await VisibleSubjectsAsync(actor, ct);
-        var students = await _students.GetAllAsync(ct);
+        var allGrades = await _grades.GetBySubjectsAsync(subjects.Select(subject => subject.Id), ct);
+        var bySubject = allGrades.ToLookup(grade => grade.SubjectId);
+        var students = await _students.GetByIdsAsync(allGrades.Select(grade => grade.StudentId), ct);
         var studentMap = students.ToDictionary(student => student.Id);
         var people = new List<AtRiskStudentResponse>();
         var weakSubjects = new List<AtRiskSubjectResponse>();
 
         foreach (var subject in subjects)
         {
-            var grades = await _grades.GetBySubjectAsync(subject.Id, ct);
+            var grades = bySubject[subject.Id];
             var standings = grades
                 .GroupBy(grade => grade.StudentId)
                 .Select(group => (StudentId: group.Key, Rows: group.ToList(), Standing: GradeBook.Evaluate(group.ToList(), settings)))
@@ -232,7 +232,7 @@ public class AcademicService
         var grades = await _grades.GetByStudentAsync(student.Id, ct);
         var subjects = await _subjects.GetAllAsync(ct);
         var taughtIds = subjects
-            .Where(subject => SubjectTaughtTo(subject, student.Group))
+            .Where(subject => SubjectGroups.Contains(subject, student.Group))
             .Select(subject => subject.Id)
             .ToHashSet(StringComparer.Ordinal);
         if (taughtIds.Count == 0)
@@ -241,6 +241,9 @@ public class AcademicService
                 taughtIds.Add(subjectId);
         }
         var subjectMap = subjects.ToDictionary(subject => subject.Id);
+        var names = await ProfessorNameMapAsync(
+            taughtIds.SelectMany(id => subjectMap.GetValueOrDefault(id)?.ProfessorIds ?? []),
+            ct);
         var scores = new List<SubjectScoreResponse>();
 
         foreach (var subjectId in taughtIds.OrderBy(id => subjectMap.GetValueOrDefault(id)?.Title ?? "", StringComparer.CurrentCulture))
@@ -250,7 +253,6 @@ public class AcademicService
             var own = grades.Where(grade => grade.SubjectId == subject.Id).ToList();
             var standing = GradeBook.Evaluate(own, settings);
             var hasMarks = own.Any(grade => !grade.Absent);
-            var names = await ProfessorNameMapAsync(subject.ProfessorIds, ct);
             scores.Add(new SubjectScoreResponse
             {
                 SubjectId = subject.Id,
@@ -312,9 +314,6 @@ public class AcademicService
         throw new AppException(403, "Недостатньо прав");
     }
 
-    private static bool SubjectTaughtTo(Subject subject, string group) =>
-        subject.Groups?.Any(item => string.Equals(item, group, StringComparison.OrdinalIgnoreCase)) == true;
-
     private async Task EnsureTeachesAsync(Actor actor, Subject subject, CancellationToken ct)
     {
         if (actor.Role == Roles.Admin)
@@ -370,9 +369,9 @@ public class AcademicService
             throw new AppException(400, "Вкажіть групу");
 
         var visible = await VisibleSubjectsAsync(actor, ct);
-        if (actor.Role == Roles.Professor && !visible.Any(subject => SubjectTaughtTo(subject, group)))
+        if (actor.Role == Roles.Professor && !visible.Any(subject => SubjectGroups.Contains(subject, group)))
             throw new AppException(403, "Ви не викладаєте в цій групі");
-        var taught = (await _subjects.GetAllAsync(ct)).Where(subject => SubjectTaughtTo(subject, group)).ToList();
+        var taught = (await _subjects.GetAllAsync(ct)).Where(subject => SubjectGroups.Contains(subject, group)).ToList();
         var students = (await _students.GetByGroupAsync(group, ct))
             .OrderBy(student => student.FullName, StringComparer.CurrentCulture)
             .ToList();
@@ -384,9 +383,10 @@ public class AcademicService
         var names = await ProfessorNameMapAsync(taught.SelectMany(subject => subject.ProfessorIds), ct);
         var debtors = new List<GroupPassportDebtResponse>();
         var debtorsIds = new HashSet<string>(StringComparer.Ordinal);
+        var groupGrades = await _grades.GetByStudentsAsync(students.Select(student => student.Id), ct);
         foreach (var subject in taught)
         {
-            var grades = await _grades.GetBySubjectAsync(subject.Id, ct);
+            var grades = groupGrades.Where(grade => grade.SubjectId == subject.Id).ToList();
             foreach (var student in students)
             {
                 var own = grades.Where(grade => grade.StudentId == student.Id).ToList();

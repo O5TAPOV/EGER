@@ -16,17 +16,20 @@ public class StudentService
     private readonly IUserRepository _users;
     private readonly IGradeRepository _grades;
     private readonly IPasswordHasher _hasher;
+    private readonly ISessionStore _sessions;
 
     public StudentService(
         IStudentRepository students,
         IUserRepository users,
         IGradeRepository grades,
-        IPasswordHasher hasher)
+        IPasswordHasher hasher,
+        ISessionStore sessions)
     {
         _students = students;
         _users = users;
         _grades = grades;
         _hasher = hasher;
+        _sessions = sessions;
     }
 
     public async Task<IReadOnlyList<StudentResponse>> ListAsync(CancellationToken ct = default)
@@ -41,9 +44,9 @@ public class StudentService
 
     public async Task<IReadOnlyList<string>> GroupsAsync(CancellationToken ct = default)
     {
-        var students = await _students.GetAllAsync(ct);
-        return students
-            .Select(s => s.Group)
+        var groups = await _students.GetGroupsAsync(ct);
+        return groups
+            .Where(g => !string.IsNullOrWhiteSpace(g))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(g => g, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -122,8 +125,9 @@ public class StudentService
             throw new AppException(409, "Залікова книжка з таким номером вже існує");
 
         user.Email = email;
-        if (!string.IsNullOrWhiteSpace(request.Password))
-            user.PasswordHash = _hasher.Hash(request.Password);
+        var passwordChanged = !string.IsNullOrWhiteSpace(request.Password);
+        if (passwordChanged)
+            user.PasswordHash = _hasher.Hash(request.Password!);
         student.FullName = request.FullName.Trim();
         student.Group = request.Group.Trim();
         student.StudentCardNumber = card;
@@ -131,6 +135,9 @@ public class StudentService
 
         await _users.UpdateAsync(user, ct);
         await _students.UpdateAsync(student, ct);
+        // Старий токен після зміни пароля жити не повинен.
+        if (passwordChanged)
+            await _sessions.RevokeAsync(user.Id, ct);
         return Map(student, user);
     }
 
@@ -142,6 +149,7 @@ public class StudentService
         await _grades.DeleteByStudentAsync(student.Id, ct);
         await _students.DeleteAsync(student.Id, ct);
         await _users.DeleteAsync(student.UserId, ct);
+        await _sessions.RevokeAsync(student.UserId, ct);
     }
 
     private async Task EnsureCanViewAsync(Student student, Actor actor, CancellationToken ct)

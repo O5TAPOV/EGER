@@ -18,6 +18,8 @@ public static class DependencyInjection
         services.AddScoped<RegisterService>();
         services.AddScoped<SeedService>();
         services.AddScoped<AdminBootstrap>();
+        services.AddScoped<OrphanGradeLinker>();
+        services.AddScoped<AuditService>();
         return services;
     }
 }

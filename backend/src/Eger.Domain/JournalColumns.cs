@@ -27,4 +27,10 @@ public static class JournalColumns
     };
 
     public static bool IsWork(string? kind) => kind is Laboratory or Practical;
+
+    // Старі колонки зберігались без ColumnKind, тоді тип береться з типу оцінки.
+    public static string KindOf(Entities.ClassSession session) =>
+        string.IsNullOrWhiteSpace(session.ColumnKind)
+            ? FromGradeType(session.GradeType)
+            : session.ColumnKind;
 }

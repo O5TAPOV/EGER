@@ -59,13 +59,18 @@ public class AnalyticsService
         await EnsureCanSeeSubjectAsync(actor, subject, ct);
 
         var settings = await _settings.GetAsync(ct);
-        var students = string.IsNullOrWhiteSpace(group)
-            ? await _students.GetAllAsync(ct)
-            : await _students.GetByGroupAsync(group.Trim(), ct);
-        var allowed = students.Select(student => student.Id).ToHashSet();
-        var grades = (await _grades.GetBySubjectAsync(subject.Id, ct))
-            .Where(grade => allowed.Contains(grade.StudentId))
-            .ToList();
+        var groupSize = 0;
+        IReadOnlyList<Grade> grades;
+        if (string.IsNullOrWhiteSpace(group))
+        {
+            grades = await _grades.GetBySubjectAsync(subject.Id, ct);
+        }
+        else
+        {
+            var students = await _students.GetByGroupAsync(group.Trim(), ct);
+            groupSize = students.Count;
+            grades = await _grades.GetBySubjectForStudentsAsync(subject.Id, students.Select(student => student.Id), ct);
+        }
         var standings = grades
             .GroupBy(grade => grade.StudentId)
             .Select(group => GradeBook.Evaluate(group.ToList(), settings))
@@ -79,7 +84,7 @@ public class AnalyticsService
             Group = string.IsNullOrWhiteSpace(group) ? null : group.Trim(),
             StudentCount = string.IsNullOrWhiteSpace(group)
                 ? grades.Select(grade => grade.StudentId).Distinct().Count()
-                : students.Count,
+                : groupSize,
             GradeCount = grades.Count,
             AverageScore = GradeBook.Average(standings.Select(item => item.Total)),
             PassRate = Share(withFinal.Count(item => item.WithinLimits && !item.Debt), withFinal.Count),

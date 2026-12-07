@@ -42,38 +42,47 @@ public static class GradeBook
 {
     public static readonly EctsBand[] Bands =
     [
-        new(90, 100, "A", 4, "відмінно"),
+        // Національна шкала: A — 5, B і C — 4, D і E — 3, FX і F — 2.
+        new(90, 100, "A", 5, "відмінно"),
         new(80, 89, "B", 4, "дуже добре"),
-        new(75, 79, "C", 3, "добре"),
+        new(75, 79, "C", 4, "добре"),
         new(60, 74, "D", 3, "задовільно"),
         new(50, 59, "E", 3, "достатньо"),
-        new(35, 49, "FX", null, "незадовільно"),
-        new(1, 34, "F", null, "неприйнятно")
+        new(35, 49, "FX", 2, "незадовільно"),
+        new(0, 34, "F", 2, "неприйнятно")
     ];
 
-    public static EctsBand? BandFor(int total)
+    // Оцінка з урахуванням порога зарахування, який задає адміністратор.
+    // Таблиця ECTS розрахована на поріг 50. Якщо поріг вищий (наприклад, 60), сума нижче порога
+    // не може бути позитивною оцінкою: 55 балів дають FX, а не E «достатньо» разом із боргом.
+    // Якщо поріг нижчий за 50, сума від порога до 49 вважається мінімальною позитивною оцінкою E.
+    public static EctsBand GradeFor(int total, int passThreshold)
+    {
+        var band = BandFor(total);
+        var passed = total >= passThreshold;
+        var positive = band.NationalScore >= 3;
+        if (passed && !positive)
+            return Bands.First(item => item.Letter == "E");
+        if (!passed && positive)
+            return Bands.First(item => item.Letter == "FX");
+        return band;
+    }
+
+    public static EctsBand BandFor(int total)
     {
         if (total > 100)
             return Bands[0];
         if (total <= 0)
             return Bands[^1];
-        return Bands.FirstOrDefault(band => total >= band.Min && total <= band.Max);
+        return Bands.First(band => total >= band.Min && total <= band.Max);
     }
 
     public static SubjectStanding Evaluate(IEnumerable<Grade> rows, GradingSettings settings)
     {
         var list = rows.ToList();
         var current = list.Where(row => GradeTypes.IsCurrent(row.GradeType)).Sum(row => row.GradeValue);
-        var attempt = list
-            .Where(row => GradeTypes.IsFinal(row.GradeType))
-            .OrderBy(row => row.Date)
-            .ThenBy(row => row.Id, StringComparer.Ordinal)
-            .FirstOrDefault();
-        var retake = list
-            .Where(row => GradeTypes.IsRetake(row.GradeType))
-            .OrderByDescending(row => row.Date)
-            .ThenBy(row => row.Id, StringComparer.Ordinal)
-            .FirstOrDefault();
+        var attempt = FirstAttempt(list);
+        var retake = LatestRetake(list);
         var used = retake ?? attempt;
         var hasFinal = used is not null;
         var total = current + (used?.GradeValue ?? 0);
@@ -98,18 +107,18 @@ public static class GradeBook
         }
         else if ((attempt?.GradeType ?? used!.GradeType) == GradeTypes.Credit)
         {
-            var band = BandFor(total);
-            ects = band?.Letter;
+            var band = GradeFor(total, settings.PassThreshold);
+            ects = band.Letter;
             nationalLabel = total >= settings.PassThreshold ? "зараховано" : "не зараховано";
             outcome = nationalLabel;
         }
         else
         {
-            var band = BandFor(total);
-            ects = band?.Letter;
-            nationalScore = band?.NationalScore;
-            nationalLabel = band?.ExamLabel;
-            outcome = nationalLabel ?? "";
+            var band = GradeFor(total, settings.PassThreshold);
+            ects = band.Letter;
+            nationalScore = band.NationalScore;
+            nationalLabel = band.ExamLabel;
+            outcome = nationalLabel;
         }
 
         return new SubjectStanding
@@ -138,12 +147,15 @@ public static class GradeBook
     public static List<JournalLine> Lines(IEnumerable<Grade> rows)
     {
         var source = rows.ToList();
-        var hasRetake = source.Any(row => GradeTypes.IsRetake(row.GradeType));
+        // Підсумковий бал у журналі має збігатися з карткою (Evaluate): рахується лише
+        // зарахована спроба. Раніше за двох перескладань у накопичену суму потрапляли обидва.
+        var used = LatestRetake(source) ?? FirstAttempt(source);
         var running = 0;
         var lines = new List<JournalLine>();
         foreach (var row in source.OrderBy(row => row.Date).ThenBy(row => row.Id, StringComparer.Ordinal))
         {
-            var counts = !(hasRetake && GradeTypes.IsFinal(row.GradeType));
+            var isFinalRow = GradeTypes.IsFinal(row.GradeType) || GradeTypes.IsRetake(row.GradeType);
+            var counts = !isFinalRow || row.Id == used?.Id;
             if (counts && !row.Absent)
                 running += row.GradeValue;
             lines.Add(new JournalLine
@@ -160,6 +172,20 @@ public static class GradeBook
 
         return lines;
     }
+
+    // Перша спроба підсумкового контролю (екзамен або залік).
+    private static Grade? FirstAttempt(IEnumerable<Grade> rows) => rows
+        .Where(row => GradeTypes.IsFinal(row.GradeType))
+        .OrderBy(row => row.Date)
+        .ThenBy(row => row.Id, StringComparer.Ordinal)
+        .FirstOrDefault();
+
+    // Останнє перескладання: саме воно зараховується, якщо їх кілька.
+    private static Grade? LatestRetake(IEnumerable<Grade> rows) => rows
+        .Where(row => GradeTypes.IsRetake(row.GradeType))
+        .OrderByDescending(row => row.Date)
+        .ThenBy(row => row.Id, StringComparer.Ordinal)
+        .FirstOrDefault();
 
     public static double Average(IEnumerable<int> totals)
     {

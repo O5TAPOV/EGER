@@ -16,7 +16,8 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     const url = error.config?.url || "";
-    const isAuthAttempt = url.includes("/auth/login") || url.includes("/auth/verify-2fa");
+    // 401 під час входу означає "невірні дані", а не "сесія скінчилась".
+    const isAuthAttempt = ["/auth/login", "/auth/2fa/send", "/auth/verify-2fa"].some((path) => url.includes(path));
     if (error.response?.status === 401 && !isAuthAttempt) {
       localStorage.removeItem("eger_token");
       localStorage.removeItem("eger_user");

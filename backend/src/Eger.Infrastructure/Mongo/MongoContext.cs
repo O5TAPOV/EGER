@@ -34,4 +34,5 @@ public sealed class MongoContext
     public IMongoCollection<ClassSession> ClassSessions => Database.GetCollection<ClassSession>("ClassSessions");
     public IMongoCollection<JournalSheet> JournalSheets => Database.GetCollection<JournalSheet>("JournalSheets");
     public IMongoCollection<GradingSettings> GradingSettings => Database.GetCollection<GradingSettings>("GradingSettings");
+    public IMongoCollection<GradeAudit> GradeAudit => Database.GetCollection<GradeAudit>("GradeAudit");
 }

@@ -1,5 +1,4 @@
 using Eger.Application.Abstractions;
-using Eger.Application.Common;
 using Eger.Application.Dtos;
 using Eger.Application.Exceptions;
 using Eger.Domain;
@@ -17,6 +16,8 @@ public class AuthService
     private readonly ISessionStore _sessions;
     private readonly ITwoFactorService _twoFactor;
     private readonly IEmailSender _email;
+    private readonly ILoginChallengeStore _challenges;
+    private readonly ITelegramLinkStore _telegramLinks;
 
     public AuthService(
         IUserRepository users,
@@ -26,7 +27,9 @@ public class AuthService
         IJwtTokenService jwt,
         ISessionStore sessions,
         ITwoFactorService twoFactor,
-        IEmailSender email)
+        IEmailSender email,
+        ILoginChallengeStore challenges,
+        ITelegramLinkStore telegramLinks)
     {
         _users = users;
         _students = students;
@@ -36,6 +39,15 @@ public class AuthService
         _sessions = sessions;
         _twoFactor = twoFactor;
         _email = email;
+        _challenges = challenges;
+        _telegramLinks = telegramLinks;
+    }
+
+    public async Task<string> CreateTelegramLinkTokenAsync(string userId, CancellationToken ct = default)
+    {
+        _ = await _users.GetByIdAsync(userId, ct)
+            ?? throw new AppException(401, "Потрібна авторизація");
+        return await _telegramLinks.CreateAsync(userId, ct);
     }
 
     public async Task<LoginResponse> LoginAsync(LoginRequest request, CancellationToken ct = default)
@@ -50,7 +62,7 @@ public class AuthService
             return new LoginResponse
             {
                 Requires2FA = true,
-                UserId = user.Id,
+                ChallengeId = await _challenges.CreateAsync(user.Id, ct),
                 Message = "Оберіть, куди надіслати код. Він дійсний 5 хвилин."
             };
         }
@@ -60,9 +72,7 @@ public class AuthService
 
     public async Task<LoginResponse> SendCodeAsync(Send2FaRequest request, CancellationToken ct = default)
     {
-        Ids.Ensure(request.UserId);
-        var user = await _users.GetByIdAsync(request.UserId, ct)
-            ?? throw new AppException(401, "Потрібна повторна авторизація");
+        var user = await UserForChallengeAsync(request.ChallengeId, ct);
         if (!user.Is2FAEnabled)
             throw new AppException(400, "Двофакторну перевірку вимкнено");
 
@@ -75,7 +85,7 @@ public class AuthService
             return new LoginResponse
             {
                 Requires2FA = true,
-                UserId = user.Id,
+                ChallengeId = request.ChallengeId,
                 Message = "Код надіслано в Telegram. Він дійсний 5 хвилин."
             };
         }
@@ -88,7 +98,7 @@ public class AuthService
             return new LoginResponse
             {
                 Requires2FA = true,
-                UserId = user.Id,
+                ChallengeId = request.ChallengeId,
                 Message = "Код надіслано на пошту. Він дійсний 5 хвилин."
             };
         }
@@ -98,10 +108,7 @@ public class AuthService
 
     public async Task<LoginResponse> VerifyAsync(Verify2FaRequest request, CancellationToken ct = default)
     {
-        Ids.Ensure(request.UserId);
-        var user = await _users.GetByIdAsync(request.UserId, ct)
-            ?? throw new AppException(401, "Невірний або прострочений код");
-
+        var user = await UserForChallengeAsync(request.ChallengeId, ct);
         if (!user.Is2FAEnabled)
             throw new AppException(400, "Двофакторну перевірку вимкнено");
 
@@ -109,14 +116,18 @@ public class AuthService
         if (!ok)
             throw new AppException(401, "Невірний або прострочений код");
 
+        await _challenges.RemoveAsync(request.ChallengeId, ct);
         var response = await IssueSessionAsync(user, ct);
         response.Message = "Вхід підтверджено";
         return response;
     }
 
-    public async Task LogoutAsync(string userId, CancellationToken ct = default)
+    public async Task LogoutAsync(string userId, string? jti, CancellationToken ct = default)
     {
-        await _sessions.RevokeAsync(userId, ct);
+        if (string.IsNullOrEmpty(jti))
+            await _sessions.RevokeAsync(userId, ct);
+        else
+            await _sessions.RevokeSessionAsync(userId, jti, ct);
     }
 
     public async Task<MeResponse> MeAsync(string userId, CancellationToken ct = default)
@@ -145,6 +156,15 @@ public class AuthService
         user.TelegramChatId = chatId;
         await _users.UpdateAsync(user, ct);
         return await MapProfileAsync(user, ct);
+    }
+
+    private async Task<User> UserForChallengeAsync(string challengeId, CancellationToken ct)
+    {
+        var userId = await _challenges.GetUserIdAsync(challengeId.Trim(), ct);
+        if (userId is null)
+            throw new AppException(401, "Сесія входу завершилась. Увійдіть ще раз.");
+        return await _users.GetByIdAsync(userId, ct)
+            ?? throw new AppException(401, "Сесія входу завершилась. Увійдіть ще раз.");
     }
 
     private async Task<LoginResponse> IssueSessionAsync(User user, CancellationToken ct)

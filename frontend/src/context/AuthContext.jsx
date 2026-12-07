@@ -55,13 +55,13 @@ export function AuthProvider({ children }) {
     return data;
   };
 
-  const sendCode = async (userId, channel) => {
-    const { data } = await api.post("/auth/2fa/send", { userId, channel });
+  const sendCode = async (challengeId, channel) => {
+    const { data } = await api.post("/auth/2fa/send", { challengeId, channel });
     return data;
   };
 
-  const verify = async (userId, code) => {
-    const { data } = await api.post("/auth/verify-2fa", { userId, code });
+  const verify = async (challengeId, code) => {
+    const { data } = await api.post("/auth/verify-2fa", { challengeId, code });
     persistSession(data);
     setUser(data.user);
     return data;

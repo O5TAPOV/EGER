@@ -370,3 +370,19 @@ public class UpdateLegendRequest
 
     public List<LegendEditEntry> Entries { get; set; } = [];
 }
+
+public class GradeAuditResponse
+{
+    public string Id { get; set; } = "";
+    public DateTime At { get; set; }
+    public string Action { get; set; } = "";
+    public string ActorName { get; set; } = "";
+    public string StudentId { get; set; } = "";
+    public string StudentName { get; set; } = "";
+    public string Group { get; set; } = "";
+    public string SubjectId { get; set; } = "";
+    public string SubjectTitle { get; set; } = "";
+    public string GradeType { get; set; } = "";
+    public string OldValue { get; set; } = "";
+    public string NewValue { get; set; } = "";
+}

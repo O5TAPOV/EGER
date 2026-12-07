@@ -17,19 +17,22 @@ public class ProfessorService
     private readonly ISubjectRepository _subjects;
     private readonly IGradeRepository _grades;
     private readonly IPasswordHasher _hasher;
+    private readonly ISessionStore _sessions;
 
     public ProfessorService(
         IProfessorRepository professors,
         IUserRepository users,
         ISubjectRepository subjects,
         IGradeRepository grades,
-        IPasswordHasher hasher)
+        IPasswordHasher hasher,
+        ISessionStore sessions)
     {
         _professors = professors;
         _users = users;
         _subjects = subjects;
         _grades = grades;
         _hasher = hasher;
+        _sessions = sessions;
     }
 
     public async Task<IReadOnlyList<ProfessorResponse>> ListAsync(CancellationToken ct = default)
@@ -112,14 +115,18 @@ public class ProfessorService
             throw new AppException(409, "Користувач із такою поштою вже існує");
 
         user.Email = email;
-        if (!string.IsNullOrWhiteSpace(request.Password))
-            user.PasswordHash = _hasher.Hash(request.Password);
+        var passwordChanged = !string.IsNullOrWhiteSpace(request.Password);
+        if (passwordChanged)
+            user.PasswordHash = _hasher.Hash(request.Password!);
         professor.FullName = request.FullName.Trim();
         professor.Department = request.Department.Trim();
         professor.AcademicDegree = request.AcademicDegree.Trim();
 
         await _users.UpdateAsync(user, ct);
         await _professors.UpdateAsync(professor, ct);
+        // Старий токен після зміни пароля жити не повинен.
+        if (passwordChanged)
+            await _sessions.RevokeAsync(user.Id, ct);
         return Map(professor, user);
     }
 
@@ -133,6 +140,7 @@ public class ProfessorService
 
         await _professors.DeleteAsync(professor.Id, ct);
         await _users.DeleteAsync(professor.UserId, ct);
+        await _sessions.RevokeAsync(professor.UserId, ct);
     }
 
     private static ProfessorResponse Map(Professor professor, User? user) => new()

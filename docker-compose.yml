@@ -30,14 +30,16 @@ services:
       retries: 8
       start_period: 5s
 
+  # Тестова пошта лише для розробки: docker compose --profile dev up.
+  # SMTP-порт назовні не відкривається, бекенд звертається до eger-mailpit:1025 у внутрішній мережі.
   eger-mailpit:
     image: axllent/mailpit:latest
     container_name: eger-mailpit
     restart: unless-stopped
+    profiles: ["dev"]
     networks:
       - eger-net
     ports:
-      - "1025:1025"
       - "8025:8025"
 
   eger-backend:
@@ -54,28 +56,32 @@ services:
         condition: service_healthy
       eger-redis:
         condition: service_healthy
-      eger-mailpit:
-        condition: service_started
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:8080
       Mongo__ConnectionString: mongodb://eger-mongo:27017
       Mongo__Database: EgerDb
       Redis__ConnectionString: eger-redis:6379,abortConnect=false
-      Jwt__Secret: ${JWT_SECRET:-eger-dev-only-change-me-please-32b!}
+      Jwt__Secret: ${JWT_SECRET:?Задайте JWT_SECRET у .env (щонайменше 32 символи)}
       Jwt__Issuer: eger
       Jwt__Audience: eger-client
       Telegram__BotToken: ${TELEGRAM_BOT_TOKEN:-}
-      Smtp__Host: ${SMTP_HOST:-eger-mailpit}
+      Telegram__BotUsername: ${TELEGRAM_BOT_USERNAME:-eger_vspu_bot}
+      # Без значення за замовчуванням: у робочому режимі Mailpit немає, і пошту треба налаштувати явно
+      # (SMTP_HOST або BREVO_API_KEY). Для розробки: SMTP_HOST=eger-mailpit і --profile dev.
+      Smtp__Host: ${SMTP_HOST:-}
       Smtp__Port: ${SMTP_PORT:-1025}
       Smtp__User: ${SMTP_USER:-}
       Smtp__Password: ${SMTP_PASSWORD:-}
       Smtp__From: ${SMTP_FROM:-eger@localhost}
+      Brevo__ApiKey: ${BREVO_API_KEY:-}
+      Brevo__From: ${BREVO_FROM:-}
       Cors__Origins: http://localhost:8080,http://localhost:5173
       Seed__AdminEmail: ${SEED_ADMIN_EMAIL:-admin@eger.ua}
-      Seed__AdminPassword: ${SEED_ADMIN_PASSWORD:-Admin123!}
-    ports:
-      - "5080:8080"
+      Seed__AdminPassword: ${SEED_ADMIN_PASSWORD:?Задайте SEED_ADMIN_PASSWORD у .env}
+      Swagger__Enabled: ${SWAGGER_ENABLED:-false}
+    # Порт бекенда назовні не відкривається: усі запити йдуть через nginx (eger-frontend).
+    # Інакше клієнт міг би звернутися напряму, підставити свій X-Forwarded-For і обійти ліміт спроб входу.
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
       interval: 15s

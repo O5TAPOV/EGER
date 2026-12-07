@@ -1,12 +1,16 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { BookOpen, Pencil, Plus, Sprout, Trash2, Users } from "lucide-react";
 import { api, errorText } from "../api/client";
 import DarkSelect from "../components/DarkSelect";
+import GradeAuditLog from "../components/GradeAuditLog";
 import Layout from "../components/Layout";
 import Modal, { Field } from "../components/Modal";
 import SearchMultiSelect from "../components/SearchMultiSelect";
 import { useToast } from "../context/ToastContext";
+
+// Графіки (recharts) важать ~400 КБ, тому вантажаться лише на вкладці «Огляд».
+const SubjectAnalytics = lazy(() => import("../components/SubjectAnalytics"));
 
 const emptyStudent = {
   email: "",
@@ -70,10 +74,12 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     load();
+    // Дані підтягуються один раз при відкритті кабінету.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const seed = async () => {
-    if (!window.confirm("Згенерувати демонстраційні дані? Якщо журнал ще зі старої шкали, оцінки буде перебудовано. Новий набір не дублюється.")) {
+    if (!window.confirm("Згенерувати демонстраційні дані? Якщо вони вже є, нічого не зміниться.")) {
       return;
     }
     setBusy(true);
@@ -163,6 +169,7 @@ export default function AdminDashboard() {
           ["professors", "Викладачі"],
           ["subjects", "Дисципліни"],
           ["grading", "Система оцінювання"],
+          ["audit", "Журнал змін"],
         ].map(([id, label]) => (
           <button
             key={id}
@@ -191,6 +198,14 @@ export default function AdminDashboard() {
           <Stat label="Успішність" value={`${overview.passRate}%`} hint={`частка підсумків від ${overview.passThreshold} балів`} />
         </div>
       )}
+
+      {!loading && tab === "overview" && (
+        <Suspense fallback={<p className="mt-4 text-sm text-stone-400">Завантаження графіків...</p>}>
+          <SubjectAnalytics subjects={subjects} />
+        </Suspense>
+      )}
+
+      {!loading && tab === "audit" && <GradeAuditLog subjects={subjects} />}
 
       {!loading && tab === "grading" && settings && (
         <GradingSettings
@@ -427,13 +442,13 @@ export default function AdminDashboard() {
 }
 
 const ECTS_BANDS = [
-  ["90–100", "A", "4", "відмінно"],
+  ["90–100", "A", "5", "відмінно"],
   ["80–89", "B", "4", "дуже добре"],
-  ["75–79", "C", "3", "добре"],
+  ["75–79", "C", "4", "добре"],
   ["60–74", "D", "3", "задовільно"],
   ["50–59", "E", "3", "достатньо"],
-  ["35–49", "FX", "—", "незадовільно"],
-  ["1–34", "F", "—", "неприйнятно"],
+  ["35–49", "FX", "2", "незадовільно"],
+  ["0–34", "F", "2", "неприйнятно"],
 ];
 
 function GradingSettings({ settings, busy, onChange, onSave }) {

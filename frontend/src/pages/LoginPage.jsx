@@ -32,7 +32,7 @@ export default function LoginPage() {
     try {
       const data = await login(email.trim(), password);
       if (data.requires2FA) {
-        setPending({ userId: data.userId, phase: "choose", message: data.message || "" });
+        setPending({ challengeId: data.challengeId, phase: "choose", message: data.message || "" });
         setCode("");
         return;
       }
@@ -49,8 +49,8 @@ export default function LoginPage() {
     setBusy(true);
     setError("");
     try {
-      const data = await sendCode(pending.userId, channel);
-      setPending({ userId: pending.userId, phase: "code", message: data.message || "" });
+      const data = await sendCode(pending.challengeId, channel);
+      setPending({ ...pending, phase: "code", message: data.message || "" });
       setCode("");
     } catch (err) {
       setError(errorText(err, "Не вдалося надіслати код"));
@@ -64,7 +64,7 @@ export default function LoginPage() {
     setBusy(true);
     setError("");
     try {
-      const data = await verify(pending.userId, code.trim());
+      const data = await verify(pending.challengeId, code.trim());
       push("Вхід підтверджено");
       navigate(pathForRole(data.user.role), { replace: true });
     } catch (err) {

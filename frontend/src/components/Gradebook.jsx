@@ -4,6 +4,7 @@ import { api, errorText } from "../api/client";
 import DarkSelect from "./DarkSelect";
 import { Field } from "./Modal";
 import { useToast } from "../context/ToastContext";
+import { exportRegister } from "./exportRegister";
 
 const COLUMN_KINDS = [
   { value: "Лекція", label: "Лекція" },
@@ -542,7 +543,8 @@ export default function Gradebook({ subjectId, group, studentId, linkBase, allow
   const practicals = works.filter((column) => column.kind !== "Лабораторна");
   const controls = register.controls || [];
   const storedWarnings = [...new Set(register.rows.flatMap((row) => row.warnings || []))];
-  const editable = register.canEdit && !busy;
+  // Закритий журнал лише для читання: зняти позначку можна чекбоксом унизу.
+  const editable = register.canEdit && !register.finalized && !busy;
   const columnCount = 2 + lectures.length + works.length + controls.length + 6;
 
   const removeRetake = async (row) => {
@@ -569,15 +571,28 @@ export default function Gradebook({ subjectId, group, studentId, linkBase, allow
 
   const pendingLegend = legendDraft.filter((item) => !item.previousCode).length;
 
+  const downloadExcel = async () => {
+    try {
+      await exportRegister(register);
+    } catch {
+      push("Не вдалося сформувати файл Excel", "error");
+    }
+  };
+
   return (
     <div className="space-y-3">
-      <p className="text-sm text-stone-300">
-        Середнє разом: <span className="font-semibold text-eger-gold">{register.classAverage ?? "—"}</span>
-        {" · "}
-        Борг: <span className="font-semibold text-eger-gold">{register.debtCount}</span>
-        {" · "}
-        Поріг зарахування {register.passThreshold}
-      </p>
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="text-sm text-stone-300">
+          Середнє разом: <span className="font-semibold text-eger-gold">{register.classAverage ?? "—"}</span>
+          {" · "}
+          Борг: <span className="font-semibold text-eger-gold">{register.debtCount}</span>
+          {" · "}
+          Поріг зарахування {register.passThreshold}
+        </p>
+        <button type="button" className="btn-ghost ml-auto" onClick={downloadExcel}>
+          Завантажити Excel
+        </button>
+      </div>
 
       {storedWarnings.length > 0 && (
         <div className="limit-alert" role="alert">
@@ -846,7 +861,7 @@ export default function Gradebook({ subjectId, group, studentId, linkBase, allow
         </label>
       )}
 
-      {allowColumn && register.canEdit && (
+      {allowColumn && register.canEdit && !register.finalized && (
         <form className="flex flex-wrap items-end gap-3" onSubmit={addColumn}>
           <Field label="Колонка">
             <DarkSelect

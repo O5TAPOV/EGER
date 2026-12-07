@@ -46,15 +46,13 @@ public class RegisterService
         var subject = await RequireSubjectAsync(subjectId, ct);
         var (students, canEdit) = await ResolveAudienceAsync(actor, subject, group, studentId, ct);
         var checkedGroup = actor.Role == Roles.Student ? students[0].Group : group;
-        EnsureSubjectGroup(subject, checkedGroup);
+        SubjectGroups.Ensure(subject, checkedGroup);
         var sheetGroup = students.Count == 0
             ? group?.Trim() ?? ""
             : students[0].Group;
         if (actor.Role != Roles.Student)
             sheetGroup = group!.Trim();
 
-        await AttachOrphansAsync(subject.Id, sheetGroup, ct);
-        await EnsureSheetAsync(subject, sheetGroup, ct);
         var omitHidden = actor.Role != Roles.Student && string.IsNullOrWhiteSpace(studentId);
         return await BuildAsync(subject, sheetGroup, students, canEdit, omitHidden, ct);
     }
@@ -97,6 +95,7 @@ public class RegisterService
         var subject = await RequireSubjectAsync(request.SubjectId, ct);
         await EnsureTeachesAsync(actor, subject, ct);
         var group = request.Group.Trim();
+        await SheetLock.EnsureOpenAsync(_sheets, subject.Id, group, ct);
         subject.ControlForm = form;
         await _subjects.UpdateAsync(subject, ct);
         var sheet = await EnsureSheetAsync(subject, group, ct);
@@ -117,7 +116,8 @@ public class RegisterService
         await EnsureTeachesAsync(actor, subject, ct);
         var settings = await _settings.GetAsync(ct);
         var group = request.Group.Trim();
-        EnsureSubjectGroup(subject, group);
+        SubjectGroups.Ensure(subject, group);
+        await SheetLock.EnsureOpenAsync(_sheets, subject.Id, group, ct);
         if (request.MaxPoints > settings.CurrentMax)
             throw new AppException(400, $"Увага. Максимум колонки {request.MaxPoints} перевищує допустимий максимум поточних балів {settings.CurrentMax}.");
 
@@ -175,14 +175,10 @@ public class RegisterService
             throw new AppException(400, "Дату можна змінити лише для лекції, практичної або лабораторної.");
         var subject = await RequireSubjectAsync(session.SubjectId, ct);
         await EnsureTeachesAsync(actor, subject, ct);
+        await SheetLock.EnsureOpenAsync(_sheets, subject.Id, session.Group, ct);
         session.Date = Dates.NormalizeUtc(request.Date);
         await _sessions.UpdateAsync(session, ct);
-        var grades = await _grades.GetBySubjectAsync(subject.Id, ct);
-        foreach (var grade in grades.Where(grade => grade.SessionId == session.Id))
-        {
-            grade.Date = session.Date;
-            await _grades.UpdateAsync(grade, ct);
-        }
+        await _grades.SetDateForSessionAsync(session.Id, session.Date, ct);
 
         return await BuildGroupAsync(subject, session.Group, ct);
     }
@@ -199,6 +195,7 @@ public class RegisterService
             throw new AppException(400, "Цю колонку не можна видалити.");
         var subject = await RequireSubjectAsync(session.SubjectId, ct);
         await EnsureTeachesAsync(actor, subject, ct);
+        await SheetLock.EnsureOpenAsync(_sheets, subject.Id, session.Group, ct);
         await _grades.DeleteBySessionAsync(session.Id, ct);
         await _sessions.DeleteAsync(session.Id, ct);
         if (kind == JournalColumns.Control && !string.IsNullOrWhiteSpace(session.Code))
@@ -225,6 +222,7 @@ public class RegisterService
         group = group.Trim();
         if (!string.Equals(student.Group, group, StringComparison.Ordinal))
             throw new AppException(400, "Студент не належить до цієї групи");
+        await SheetLock.EnsureOpenAsync(_sheets, subject.Id, group, ct);
         var sheet = await EnsureSheetAsync(subject, group, ct);
         sheet.HiddenStudentIds ??= [];
         if (!sheet.HiddenStudentIds.Contains(student.Id))
@@ -243,6 +241,7 @@ public class RegisterService
         var subject = await RequireSubjectAsync(request.SubjectId, ct);
         await EnsureTeachesAsync(actor, subject, ct);
         var group = request.Group.Trim();
+        await SheetLock.EnsureOpenAsync(_sheets, subject.Id, group, ct);
         var sheet = await EnsureSheetAsync(subject, group, ct);
         var sessions = (await _sessions.GetBySubjectGroupAsync(subject.Id, group, ct))
             .Where(session => ResolveKind(session) == JournalColumns.Control)
@@ -300,7 +299,8 @@ public class RegisterService
             var professor = await EnsureTeachesAsync(actor, subject, ct);
             var student = await _students.GetByIdAsync(request.StudentId, ct)
                 ?? throw new AppException(404, "Студента не знайдено");
-            EnsureSubjectGroup(subject, student.Group);
+            SubjectGroups.Ensure(subject, student.Group);
+            await SheetLock.EnsureOpenAsync(_sheets, subject.Id, student.Group, ct);
             if (request.Retake)
                 await SaveRetakeAsync(subject, student, professor.Id, request, ct);
             else
@@ -317,6 +317,7 @@ public class RegisterService
             ?? throw new AppException(404, "Студента не знайдено");
         if (!string.Equals(lessonStudent.Group, session.Group, StringComparison.Ordinal))
             throw new AppException(400, "Студент не належить до цієї групи");
+        await SheetLock.EnsureOpenAsync(_sheets, lessonSubject.Id, session.Group, ct);
 
         if (GradeTypes.IsFinal(session.GradeType) || ResolveKind(session) == "Підсумок")
         {
@@ -325,9 +326,7 @@ public class RegisterService
         }
 
         var parsed = ParseMark(request.Mark, allowsAbsence: true);
-        var own = (await _grades.GetByStudentAsync(lessonStudent.Id, ct))
-            .Where(grade => grade.SubjectId == lessonSubject.Id)
-            .ToList();
+        var own = (await _grades.GetByStudentSubjectAsync(lessonStudent.Id, lessonSubject.Id, ct)).ToList();
         var cellGrades = own.Where(grade => grade.SessionId == session.Id).ToList();
 
         if (parsed.Clear)
@@ -392,65 +391,6 @@ public class RegisterService
         return await BuildGroupAsync(lessonSubject, session.Group, ct);
     }
 
-    private async Task AttachOrphansAsync(string subjectId, string group, CancellationToken ct)
-    {
-        var studentIds = (await _students.GetByGroupAsync(group, ct)).Select(student => student.Id).ToHashSet();
-        var sessions = (await _sessions.GetBySubjectGroupAsync(subjectId, group, ct)).ToList();
-        var known = sessions.Select(session => session.Id).ToHashSet();
-        var grades = (await _grades.GetBySubjectAsync(subjectId, ct))
-            .Where(grade => studentIds.Contains(grade.StudentId))
-            .Where(grade => string.IsNullOrEmpty(grade.SessionId) || !known.Contains(grade.SessionId))
-            .ToList();
-        if (grades.Count == 0)
-            return;
-
-        foreach (var bucket in grades.GroupBy(grade => (grade.Date.Date, grade.GradeType)))
-        {
-            var session = sessions.FirstOrDefault(item =>
-                item.Date.Date == bucket.Key.Date && item.GradeType == bucket.Key.GradeType);
-            if (session is null && GradeTypes.IsFinal(bucket.Key.GradeType))
-                session = sessions.FirstOrDefault(item => GradeTypes.IsFinal(item.GradeType));
-            if (session is null)
-            {
-                var kind = JournalColumns.FromGradeType(bucket.Key.GradeType);
-                var number = sessions.Count(item => ResolveKind(item) == kind) + 1;
-                var code = "";
-                string? legend = null;
-                if (kind == JournalColumns.Control)
-                {
-                    code = bucket.Key.GradeType switch
-                    {
-                        GradeTypes.Homework => number == 1 ? "ДЗ" : $"ДЗ{number}",
-                        GradeTypes.Module => number == 1 ? "КР" : $"КР{number}",
-                        _ => $"К{number}"
-                    };
-                    legend = bucket.Key.GradeType;
-                }
-
-                session = new ClassSession
-                {
-                    SubjectId = subjectId,
-                    Group = group,
-                    Date = DateTime.SpecifyKind(bucket.Key.Date, DateTimeKind.Utc),
-                    GradeType = bucket.Key.GradeType,
-                    ColumnKind = kind,
-                    Number = number,
-                    Code = code,
-                    Legend = legend,
-                    MaxPoints = Math.Max(1, bucket.Where(grade => !grade.Absent).Select(grade => grade.GradeValue).DefaultIfEmpty(1).Max())
-                };
-                await _sessions.CreateAsync(session, ct);
-                sessions.Add(session);
-            }
-
-            foreach (var grade in bucket)
-            {
-                grade.SessionId = session.Id;
-                await _grades.UpdateAsync(grade, ct);
-            }
-        }
-    }
-
     private async Task<RegisterResponse> BuildGroupAsync(Subject subject, string group, CancellationToken ct)
     {
         var students = (await _students.GetByGroupAsync(group, ct))
@@ -462,15 +402,16 @@ public class RegisterService
     private async Task SaveFinalAsync(Subject subject, Student student, string professorId, string? mark, CancellationToken ct)
     {
         var parsed = ParseMark(mark, allowsAbsence: false);
-        var own = (await _grades.GetByStudentAsync(student.Id, ct))
-            .Where(grade => grade.SubjectId == subject.Id)
-            .ToList();
+        var own = (await _grades.GetByStudentSubjectAsync(student.Id, subject.Id, ct)).ToList();
         var finals = own.Where(grade => GradeTypes.IsFinal(grade.GradeType))
             .OrderBy(grade => grade.Date)
             .ThenBy(grade => grade.Id, StringComparer.Ordinal)
             .ToList();
         if (parsed.Clear)
         {
+            // Інакше лишалося перескладання без підсумку, і воно саме ставало підсумком.
+            if (own.Any(grade => GradeTypes.IsRetake(grade.GradeType)))
+                throw new AppException(400, "Спочатку видаліть перескладання, потім підсумок.");
             foreach (var grade in finals)
                 await _grades.DeleteAsync(grade.Id, ct);
             return;
@@ -523,9 +464,7 @@ public class RegisterService
 
     private async Task SaveRetakeAsync(Subject subject, Student student, string professorId, SetCellRequest request, CancellationToken ct)
     {
-        var own = (await _grades.GetByStudentAsync(student.Id, ct))
-            .Where(grade => grade.SubjectId == subject.Id)
-            .ToList();
+        var own = (await _grades.GetByStudentSubjectAsync(student.Id, subject.Id, ct)).ToList();
         if (!own.Any(grade => GradeTypes.IsFinal(grade.GradeType)))
             throw new AppException(400, "Спочатку поставте підсумок.");
 
@@ -599,11 +538,21 @@ public class RegisterService
         if (existing is not null)
             return existing;
 
+        var sheet = await DefaultSheetAsync(subject, group, ct);
+        await _sheets.CreateAsync(sheet, ct);
+        return sheet;
+    }
+
+    // Для читання: якщо відомість ще не створена, показуємо значення за замовчуванням, але в базу не пишемо.
+    private async Task<JournalSheet> LoadSheetAsync(Subject subject, string group, CancellationToken ct) =>
+        await _sheets.GetBySubjectGroupAsync(subject.Id, group, ct)
+        ?? await DefaultSheetAsync(subject, group, ct);
+
+    private async Task<JournalSheet> DefaultSheetAsync(Subject subject, string group, CancellationToken ct)
+    {
         var sessions = await _sessions.GetBySubjectGroupAsync(subject.Id, group, ct);
-        var studentIds = (await _students.GetByGroupAsync(group, ct)).Select(student => student.Id).ToHashSet();
-        var grades = (await _grades.GetBySubjectAsync(subject.Id, ct))
-            .Where(grade => studentIds.Contains(grade.StudentId))
-            .ToList();
+        var studentIds = (await _students.GetByGroupAsync(group, ct)).Select(student => student.Id);
+        var grades = await _grades.GetBySubjectForStudentsAsync(subject.Id, studentIds, ct);
         var hasPractical = sessions.Any(session => ResolveKind(session) == JournalColumns.Practical);
         var hasLaboratory = sessions.Any(session => ResolveKind(session) == JournalColumns.Laboratory);
         var sheet = new JournalSheet
@@ -616,7 +565,6 @@ public class RegisterService
             CurrentProfessorId = subject.ProfessorIds.FirstOrDefault() ?? "",
             FinalProfessorId = subject.ProfessorIds.LastOrDefault() ?? subject.ProfessorIds.FirstOrDefault() ?? ""
         };
-        await _sheets.CreateAsync(sheet, ct);
         return sheet;
     }
 
@@ -629,7 +577,7 @@ public class RegisterService
         CancellationToken ct)
     {
         var settings = await _settings.GetAsync(ct);
-        var sheet = await EnsureSheetAsync(subject, group, ct);
+        var sheet = await LoadSheetAsync(subject, group, ct);
         var professorIds = new[] { sheet.CurrentProfessorId, sheet.FinalProfessorId };
         var professors = await _professors.GetByIdsAsync(professorIds, ct);
         var sessions = (await _sessions.GetBySubjectGroupAsync(subject.Id, group, ct)).ToList();
@@ -649,7 +597,7 @@ public class RegisterService
             ? settings.CurrentMax
             : Math.Min(plannedSum, settings.CurrentMax);
 
-        var grades = await _grades.GetBySubjectAsync(subject.Id, ct);
+        var grades = await _grades.GetBySubjectForStudentsAsync(subject.Id, students.Select(student => student.Id), ct);
         var hidden = sheet.HiddenStudentIds ?? [];
         var rows = new List<RegisterRowResponse>();
         var number = 1;
@@ -807,10 +755,7 @@ public class RegisterService
         throw new AppException(400, "Усі коди контролю C1–C6 вже використано.");
     }
 
-    private static string ResolveKind(ClassSession session) =>
-        string.IsNullOrWhiteSpace(session.ColumnKind)
-            ? JournalColumns.FromGradeType(session.GradeType)
-            : session.ColumnKind;
+    private static string ResolveKind(ClassSession session) => JournalColumns.KindOf(session);
 
     private static List<ClassSession> Ordered(IEnumerable<ClassSession> sessions) =>
         sessions
@@ -968,15 +913,5 @@ public class RegisterService
         if (!subject.ProfessorIds.Contains(me.Id))
             throw new AppException(403, "Ви не викладаєте цю дисципліну");
         return me;
-    }
-
-    private static void EnsureSubjectGroup(Subject subject, string? group)
-    {
-        if (subject.Groups is not { Count: > 0 })
-            return;
-        var value = group?.Trim() ?? "";
-        if (subject.Groups.Any(item => string.Equals(item, value, StringComparison.OrdinalIgnoreCase)))
-            return;
-        throw new AppException(400, $"Дисципліна «{subject.Title}» не читається в групі {value}.");
     }
 }

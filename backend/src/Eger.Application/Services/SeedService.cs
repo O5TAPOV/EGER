@@ -10,8 +10,6 @@ public class SeedService
     public const string DemoStudentName = "Остапов Антон Юрійович";
     public const string InformaticsGroup = "3СОІ";
     public const string MathGroup = "3СОМ";
-    private const string LegacyDemoStudentName = "Остапов Антон";
-    private const string LegacyInformaticsGroup = "КН-21";
     public const string StudentPassword = "Student123!";
     public const string ProfessorPassword = "Professor123!";
 
@@ -23,6 +21,7 @@ public class SeedService
     private readonly IClassSessionRepository _sessions;
     private readonly IJournalSheetRepository _sheets;
     private readonly IPasswordHasher _hasher;
+    private readonly IAuditContext _audit;
 
     public SeedService(
         IUserRepository users,
@@ -32,7 +31,8 @@ public class SeedService
         IGradeRepository grades,
         IClassSessionRepository sessions,
         IJournalSheetRepository sheets,
-        IPasswordHasher hasher)
+        IPasswordHasher hasher,
+        IAuditContext audit)
     {
         _users = users;
         _students = students;
@@ -42,53 +42,26 @@ public class SeedService
         _sessions = sessions;
         _sheets = sheets;
         _hasher = hasher;
+        _audit = audit;
     }
 
     public async Task<SeedResult> GenerateAsync(CancellationToken ct = default)
     {
+        // Сотні демо-оцінок у журналі змін нікому не потрібні.
+        _audit.Suppressed = true;
         var existing = await _students.GetAllAsync(ct);
-        var anton = existing.FirstOrDefault(student => student.FullName is DemoStudentName or LegacyDemoStudentName);
-        if (anton is not null)
+        if (existing.Any(student => student.FullName == DemoStudentName))
         {
-            var renamed = anton.FullName != DemoStudentName;
-            if (renamed)
-            {
-                anton.FullName = DemoStudentName;
-                await _students.UpdateAsync(anton, ct);
-            }
-
-            await MigrateLegacyGroupAsync(ct);
-            await EnsureCurriculumAsync(ct);
-            if (await HasOfficialSheetAsync(ct))
-            {
-                await EnsureMathJournalAsync(ct);
-                var grades = await _grades.GetAllAsync(ct);
-                return new SeedResult
-                {
-                    AlreadySeeded = true,
-                    Message = renamed
-                        ? "Ім'я демонстраційного студента оновлено: Остапов Антон Юрійович. Групи: 3СОІ — інформатика, 3СОМ — математика."
-                        : "Групи розведено: 3СОІ — інформатика, 3СОМ — математика. Людей не продубльовано.",
-                    Students = (await _students.GetAllAsync(ct)).Count,
-                    Professors = (await _professors.GetAllAsync(ct)).Count,
-                    Subjects = (await _subjects.GetAllAsync(ct)).Count,
-                    Grades = grades.Count
-                };
-            }
-
-            await _grades.DeleteAllAsync(ct);
-            await _sessions.DeleteAllAsync(ct);
-            await _sheets.DeleteAllAsync(ct);
-            var written = await WriteJournalAsync(ct);
-            written += await EnsureMathJournalAsync(ct);
+            // Раніше повторне натискання могло видалити ВСІ оцінки в базі й перебудувати журнал.
+            // Тепер повторний виклик нічого не змінює.
             return new SeedResult
             {
-                AlreadySeeded = false,
-                Message = "Відомість перебудовано: 3СОІ — інформатика, 3СОМ — математика",
-                Students = (await _students.GetAllAsync(ct)).Count,
-                Professors = (await _professors.GetAllAsync(ct)).Count,
-                Subjects = (await _subjects.GetAllAsync(ct)).Count,
-                Grades = written
+                AlreadySeeded = true,
+                Message = "Демонстраційні дані вже є. Нічого не змінено.",
+                Students = existing.Count,
+                Professors = (int)await _professors.CountAsync(ct),
+                Subjects = (int)await _subjects.CountAsync(ct),
+                Grades = (int)await _grades.CountAsync(ct)
             };
         }
 
@@ -135,72 +108,6 @@ public class SeedService
             Subjects = (await _subjects.GetAllAsync(ct)).Count,
             Grades = gradeCount
         };
-    }
-
-    private async Task MigrateLegacyGroupAsync(CancellationToken ct)
-    {
-        foreach (var student in await _students.GetByGroupAsync(LegacyInformaticsGroup, ct))
-        {
-            student.Group = InformaticsGroup;
-            await _students.UpdateAsync(student, ct);
-        }
-
-        foreach (var session in await _sessions.GetByGroupAsync(LegacyInformaticsGroup, ct))
-        {
-            session.Group = InformaticsGroup;
-            await _sessions.UpdateAsync(session, ct);
-        }
-
-        foreach (var sheet in await _sheets.GetByGroupAsync(LegacyInformaticsGroup, ct))
-        {
-            var occupied = await _sheets.GetBySubjectGroupAsync(sheet.SubjectId, InformaticsGroup, ct);
-            if (occupied is not null && occupied.Id != sheet.Id)
-            {
-                await _sheets.DeleteAsync(sheet.Id, ct);
-                continue;
-            }
-
-            sheet.Group = InformaticsGroup;
-            await _sheets.UpdateAsync(sheet, ct);
-        }
-    }
-
-    private async Task EnsureCurriculumAsync(CancellationToken ct)
-    {
-        var mathProfessor = await AddProfessorAsync("olha.lysenko@eger.ua", "Лисенко Ольга Петрівна", "Кафедра математики", "Доцент", ct);
-        var subjects = (await _subjects.GetAllAsync(ct)).ToDictionary(subject => subject.Title, StringComparer.Ordinal);
-        var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
-        {
-            ["Теорія баз даних"] = [InformaticsGroup],
-            ["Алгоритми та структури даних"] = [InformaticsGroup, "КН-22"],
-            ["Веб-технології"] = [InformaticsGroup],
-            ["Операційні системи"] = [InformaticsGroup, "ПІ-21"],
-            ["Дискретна математика"] = [InformaticsGroup, "ІС-21"],
-            ["Комп'ютерні мережі"] = [InformaticsGroup, "ПІ-21"],
-            ["Проєктування інформаційних систем"] = [InformaticsGroup, "ІС-21"],
-            ["Математичний аналіз"] = [MathGroup],
-            ["Лінійна алгебра"] = [MathGroup],
-            ["Аналітична геометрія"] = [MathGroup]
-        };
-
-        foreach (var (title, assigned) in groups)
-        {
-            if (!subjects.TryGetValue(title, out var subject))
-                continue;
-            subject.Groups = assigned.ToList();
-            await _subjects.UpdateAsync(subject, ct);
-        }
-
-        if (!subjects.ContainsKey("Математичний аналіз"))
-            await AddSubjectAsync("Математичний аналіз", 5, [mathProfessor.Id], "Екзамен", [MathGroup], ct);
-        if (!subjects.ContainsKey("Лінійна алгебра"))
-            await AddSubjectAsync("Лінійна алгебра", 4, [mathProfessor.Id], "Екзамен", [MathGroup], ct);
-        if (!subjects.ContainsKey("Аналітична геометрія"))
-            await AddSubjectAsync("Аналітична геометрія", 3, [mathProfessor.Id], "Залік", [MathGroup], ct);
-
-        await AddStudentAsync("olena.shevchuk@eger.ua", "Шевчук Олена Вікторівна", MathGroup, "SO-31001", 2023, ct);
-        await AddStudentAsync("taras.bondar@eger.ua", "Бондар Тарас Михайлович", MathGroup, "SO-31008", 2023, ct);
-        await AddStudentAsync("iryna.koval@eger.ua", "Коваль Ірина Сергіївна", MathGroup, "SO-31014", 2023, ct);
     }
 
     private async Task<int> WriteJournalAsync(CancellationToken ct)
@@ -278,16 +185,6 @@ public class SeedService
 
         count += await WriteFeaturedSheetsAsync(byEmail, subjects, professorByEmail, ct);
         return count;
-    }
-
-    private async Task<bool> HasOfficialSheetAsync(CancellationToken ct)
-    {
-        var subjects = await _subjects.GetAllAsync(ct);
-        var databases = subjects.FirstOrDefault(subject => subject.Title == "Теорія баз даних");
-        if (databases is null)
-            return false;
-        var sessions = await _sessions.GetBySubjectGroupAsync(databases.Id, "3СОІ", ct);
-        return sessions.Count(session => session.ColumnKind == JournalColumns.Lecture) >= 8;
     }
 
     private static bool IsFeatured(string subject, string group) =>

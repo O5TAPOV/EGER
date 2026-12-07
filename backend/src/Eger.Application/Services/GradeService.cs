@@ -14,19 +14,25 @@ public class GradeService
     private readonly IProfessorRepository _professors;
     private readonly ISubjectRepository _subjects;
     private readonly IGradingSettingsRepository _settings;
+    private readonly IJournalSheetRepository _sheets;
+    private readonly OrphanGradeLinker _linker;
 
     public GradeService(
         IGradeRepository grades,
         IStudentRepository students,
         IProfessorRepository professors,
         ISubjectRepository subjects,
-        IGradingSettingsRepository settings)
+        IGradingSettingsRepository settings,
+        IJournalSheetRepository sheets,
+        OrphanGradeLinker linker)
     {
         _grades = grades;
         _students = students;
         _professors = professors;
         _subjects = subjects;
         _settings = settings;
+        _sheets = sheets;
+        _linker = linker;
     }
 
     public async Task<IReadOnlyList<GradeResponse>> ListAsync(
@@ -43,24 +49,32 @@ public class GradeService
         if (!string.IsNullOrWhiteSpace(subjectId))
             Ids.Ensure(subjectId);
 
-        IReadOnlyList<Grade> grades;
-        if (!string.IsNullOrWhiteSpace(subjectId))
-            grades = await _grades.GetBySubjectAsync(subjectId, ct);
-        else if (!string.IsNullOrWhiteSpace(studentId))
-            grades = await _grades.GetByStudentAsync(studentId, ct);
-        else
-            grades = await _grades.GetAllAsync(ct);
-
-        if (!string.IsNullOrWhiteSpace(studentId))
-            grades = grades.Where(g => g.StudentId == studentId).ToList();
-
+        HashSet<string>? allowed = null;
         if (actor.Role == Roles.Professor)
         {
             var me = await RequireProfessorAsync(actor.UserId, ct);
             var mine = await _subjects.GetByProfessorAsync(me.Id, ct);
-            var allowed = mine.Select(s => s.Id).ToHashSet();
-            grades = grades.Where(g => allowed.Contains(g.SubjectId)).ToList();
+            allowed = mine.Select(s => s.Id).ToHashSet();
+            if (!string.IsNullOrWhiteSpace(subjectId) && !allowed.Contains(subjectId))
+                return [];
         }
+
+        var hasSubject = !string.IsNullOrWhiteSpace(subjectId);
+        var hasStudent = !string.IsNullOrWhiteSpace(studentId);
+        IReadOnlyList<Grade> grades;
+        if (hasSubject && hasStudent)
+            grades = await _grades.GetByStudentSubjectAsync(studentId!, subjectId!, ct);
+        else if (hasSubject)
+            grades = await _grades.GetBySubjectAsync(subjectId!, ct);
+        else if (hasStudent)
+            grades = await _grades.GetByStudentAsync(studentId!, ct);
+        else if (allowed is not null)
+            grades = await _grades.GetBySubjectsAsync(allowed, ct);
+        else
+            grades = await _grades.GetAllAsync(ct);
+
+        if (allowed is { } permitted)
+            grades = grades.Where(g => permitted.Contains(g.SubjectId)).ToList();
 
         return await MapManyAsync(grades, ct);
     }
@@ -113,6 +127,7 @@ public class GradeService
     {
         var grade = await BuildGradeAsync(actor, request, existing: null, ct);
         await _grades.CreateAsync(grade, ct);
+        await LinkToJournalAsync([grade], ct);
         var mapped = await MapManyAsync([grade], ct);
         return mapped[0];
     }
@@ -125,6 +140,7 @@ public class GradeService
         var grade = await BuildGradeAsync(actor, request, existing, ct);
         grade.Id = existing.Id;
         await _grades.UpdateAsync(grade, ct);
+        await LinkToJournalAsync([grade], ct);
         var mapped = await MapManyAsync([grade], ct);
         return mapped[0];
     }
@@ -143,6 +159,9 @@ public class GradeService
             if (grade.ProfessorId != me.Id)
                 throw new AppException(403, "Можна змінювати лише власні оцінки");
         }
+        var owner = await _students.GetByIdAsync(grade.StudentId, ct);
+        if (owner is not null)
+            await SheetLock.EnsureOpenAsync(_sheets, subject.Id, owner.Group, ct);
         await _grades.DeleteAsync(grade.Id, ct);
     }
 
@@ -161,6 +180,8 @@ public class GradeService
             Ids.Ensure(item.StudentId);
             var student = await _students.GetByIdAsync(item.StudentId, ct)
                 ?? throw new AppException(404, "Студента не знайдено");
+            SubjectGroups.Ensure(subject, student.Group);
+            await SheetLock.EnsureOpenAsync(_sheets, subject.Id, student.Group, ct);
 
             Grade grade;
             if (!string.IsNullOrWhiteSpace(item.Id))
@@ -173,9 +194,13 @@ public class GradeService
                 if (actor.Role == Roles.Professor && existing.ProfessorId != professor.Id)
                     throw new AppException(403, "Можна змінювати лише власні оцінки");
 
+                var date = Dates.NormalizeUtc(item.Date);
+                if (existing.GradeType != item.GradeType || existing.Date.Date != date.Date)
+                    existing.SessionId = null;
                 existing.GradeValue = item.GradeValue;
                 existing.GradeType = item.GradeType;
-                existing.Date = Dates.NormalizeUtc(item.Date);
+                existing.Date = date;
+                existing.Absent = false;
                 existing.ProfessorId = professor.Id;
                 await EnsureLimitsAsync(existing, existing.Id, ct);
                 await _grades.UpdateAsync(existing, ct);
@@ -199,7 +224,20 @@ public class GradeService
             saved.Add(grade);
         }
 
+        await LinkToJournalAsync(saved, ct);
         return await MapManyAsync(saved, ct);
+    }
+
+    private async Task LinkToJournalAsync(IReadOnlyList<Grade> grades, CancellationToken ct)
+    {
+        var students = await _students.GetByIdsAsync(grades.Select(grade => grade.StudentId), ct);
+        var groups = students.ToDictionary(student => student.Id, student => student.Group);
+        var targets = grades
+            .Where(grade => groups.ContainsKey(grade.StudentId))
+            .Select(grade => (grade.SubjectId, Group: groups[grade.StudentId]))
+            .Distinct();
+        foreach (var (subjectId, group) in targets)
+            await _linker.LinkAsync(subjectId, group, ct);
     }
 
     private async Task<Grade> BuildGradeAsync(Actor actor, GradeRequest request, Grade? existing, CancellationToken ct)
@@ -213,10 +251,14 @@ public class GradeService
             ?? throw new AppException(404, "Дисципліну не знайдено");
         var student = await _students.GetByIdAsync(request.StudentId, ct)
             ?? throw new AppException(404, "Студента не знайдено");
+        SubjectGroups.Ensure(subject, student.Group);
+        await SheetLock.EnsureOpenAsync(_sheets, subject.Id, student.Group, ct);
         var professor = await ResolveProfessorAsync(actor, subject, request.ProfessorId, ct);
 
         if (existing is not null && actor.Role == Roles.Professor && existing.ProfessorId != professor.Id)
             throw new AppException(403, "Можна змінювати лише власні оцінки");
+        if (existing is not null && (existing.StudentId != student.Id || existing.SubjectId != subject.Id))
+            throw new AppException(400, "Оцінка не належить до обраної дисципліни або студента");
 
         var grade = new Grade
         {
@@ -228,6 +270,9 @@ public class GradeService
             GradeType = request.GradeType,
             Date = Dates.NormalizeUtc(request.Date)
         };
+        // Раніше при оновленні губились SessionId і Absent, і оцінка зникала зі своєї колонки.
+        if (existing is not null && existing.GradeType == grade.GradeType && existing.Date.Date == grade.Date.Date)
+            grade.SessionId = existing.SessionId;
         await EnsureLimitsAsync(grade, existing?.Id, ct);
         return grade;
     }
@@ -238,8 +283,8 @@ public class GradeService
             throw new AppException(400, "Бали не можуть бути від'ємними");
 
         var settings = await _settings.GetAsync(ct);
-        var rows = (await _grades.GetByStudentAsync(incoming.StudentId, ct))
-            .Where(row => row.SubjectId == incoming.SubjectId && row.Id != replacingId)
+        var rows = (await _grades.GetByStudentSubjectAsync(incoming.StudentId, incoming.SubjectId, ct))
+            .Where(row => row.Id != replacingId)
             .ToList();
         rows.Add(incoming);
 

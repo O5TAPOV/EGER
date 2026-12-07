@@ -30,6 +30,7 @@ public static class MongoMaps
         Register<ClassSession>();
         Register<JournalSheet>();
         Register<GradingSettings>();
+        Register<GradeAudit>();
         _registered = true;
     }
 

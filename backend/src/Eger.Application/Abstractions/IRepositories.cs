@@ -20,6 +20,7 @@ public interface IStudentRepository
     Task<Student?> GetByUserIdAsync(string userId, CancellationToken ct = default);
     Task<IReadOnlyList<Student>> GetAllAsync(CancellationToken ct = default);
     Task<IReadOnlyList<Student>> GetByGroupAsync(string group, CancellationToken ct = default);
+    Task<IReadOnlyList<string>> GetGroupsAsync(CancellationToken ct = default);
     Task<IReadOnlyList<Student>> GetByIdsAsync(IEnumerable<string> ids, CancellationToken ct = default);
     Task<bool> CardExistsAsync(string card, string? exceptId = null, CancellationToken ct = default);
     Task CreateAsync(Student student, CancellationToken ct = default);
@@ -61,6 +62,12 @@ public interface IGradeRepository
     Task<IReadOnlyList<Grade>> GetAllAsync(CancellationToken ct = default);
     Task<IReadOnlyList<Grade>> GetByStudentAsync(string studentId, CancellationToken ct = default);
     Task<IReadOnlyList<Grade>> GetBySubjectAsync(string subjectId, CancellationToken ct = default);
+    Task<IReadOnlyList<Grade>> GetByStudentSubjectAsync(string studentId, string subjectId, CancellationToken ct = default);
+    Task<IReadOnlyList<Grade>> GetBySubjectForStudentsAsync(string subjectId, IEnumerable<string> studentIds, CancellationToken ct = default);
+    Task<IReadOnlyList<Grade>> GetBySubjectsAsync(IEnumerable<string> subjectIds, CancellationToken ct = default);
+    Task<IReadOnlyList<Grade>> GetByStudentsAsync(IEnumerable<string> studentIds, CancellationToken ct = default);
+    Task<IReadOnlyList<Grade>> GetBySessionAsync(string sessionId, CancellationToken ct = default);
+    Task SetDateForSessionAsync(string sessionId, DateTime date, CancellationToken ct = default);
     Task<bool> AnyBySubjectAsync(string subjectId, CancellationToken ct = default);
     Task<bool> AnyByProfessorAsync(string professorId, CancellationToken ct = default);
     Task CreateAsync(Grade grade, CancellationToken ct = default);

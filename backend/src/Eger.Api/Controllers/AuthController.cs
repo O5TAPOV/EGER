@@ -3,6 +3,7 @@ using Eger.Application.Dtos;
 using Eger.Application.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace Eger.Api.Controllers;
 
@@ -11,11 +12,17 @@ namespace Eger.Api.Controllers;
 public class AuthController : ControllerBase
 {
     private readonly AuthService _auth;
+    private readonly IConfiguration _configuration;
 
-    public AuthController(AuthService auth) => _auth = auth;
+    public AuthController(AuthService auth, IConfiguration configuration)
+    {
+        _auth = auth;
+        _configuration = configuration;
+    }
 
     [HttpPost("login")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<LoginResponse>> Login([FromBody] LoginRequest request, CancellationToken ct)
     {
         return Ok(await _auth.LoginAsync(request, ct));
@@ -23,6 +30,7 @@ public class AuthController : ControllerBase
 
     [HttpPost("2fa/send")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<LoginResponse>> SendCode([FromBody] Send2FaRequest request, CancellationToken ct)
     {
         return Ok(await _auth.SendCodeAsync(request, ct));
@@ -30,6 +38,7 @@ public class AuthController : ControllerBase
 
     [HttpPost("verify-2fa")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public async Task<ActionResult<LoginResponse>> Verify([FromBody] Verify2FaRequest request, CancellationToken ct)
     {
         return Ok(await _auth.VerifyAsync(request, ct));
@@ -40,7 +49,7 @@ public class AuthController : ControllerBase
     public async Task<IActionResult> Logout(CancellationToken ct)
     {
         var actor = HttpActor.Current(User);
-        await _auth.LogoutAsync(actor.UserId, ct);
+        await _auth.LogoutAsync(actor.UserId, User.FindFirst("jti")?.Value, ct);
         return NoContent();
     }
 
@@ -50,6 +59,22 @@ public class AuthController : ControllerBase
     {
         var actor = HttpActor.Current(User);
         return Ok(await _auth.MeAsync(actor.UserId, ct));
+    }
+
+    [Authorize]
+    [HttpPost("telegram-link")]
+    public async Task<ActionResult<TelegramLinkResponse>> TelegramLink(CancellationToken ct)
+    {
+        var actor = HttpActor.Current(User);
+        var token = await _auth.CreateTelegramLinkTokenAsync(actor.UserId, ct);
+        var bot = (_configuration["Telegram:BotUsername"] ?? "").Trim().TrimStart('@');
+        if (bot.Length == 0)
+            bot = "eger_vspu_bot";
+        return Ok(new TelegramLinkResponse
+        {
+            BotUsername = bot,
+            Url = $"https://t.me/{bot}?start={token}"
+        });
     }
 
     [Authorize]

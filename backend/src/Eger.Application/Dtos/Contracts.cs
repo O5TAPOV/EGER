@@ -14,8 +14,8 @@ public class LoginRequest
 
 public class Send2FaRequest
 {
-    [Required(ErrorMessage = "Ідентифікатор користувача обов'язковий")]
-    public string UserId { get; set; } = "";
+    [Required(ErrorMessage = "Сесія входу завершилась. Увійдіть ще раз.")]
+    public string ChallengeId { get; set; } = "";
 
     [Required(ErrorMessage = "Оберіть канал надсилання")]
     public string Channel { get; set; } = "";
@@ -23,8 +23,8 @@ public class Send2FaRequest
 
 public class Verify2FaRequest
 {
-    [Required(ErrorMessage = "Ідентифікатор користувача обов'язковий")]
-    public string UserId { get; set; } = "";
+    [Required(ErrorMessage = "Сесія входу завершилась. Увійдіть ще раз.")]
+    public string ChallengeId { get; set; } = "";
 
     [Required(ErrorMessage = "Код обов'язковий")]
     [RegularExpression(@"^\d{6}$", ErrorMessage = "Код має містити 6 цифр")]
@@ -37,6 +37,12 @@ public class Update2FaRequest
 
     [MaxLength(32, ErrorMessage = "Telegram Chat ID задовгий")]
     public string? TelegramChatId { get; set; }
+}
+
+public class TelegramLinkResponse
+{
+    public string Url { get; set; } = "";
+    public string BotUsername { get; set; } = "";
 }
 
 public class MeResponse
@@ -58,7 +64,7 @@ public class MeResponse
 public class LoginResponse
 {
     public bool Requires2FA { get; set; }
-    public string? UserId { get; set; }
+    public string? ChallengeId { get; set; }
     public string? Token { get; set; }
     public string? Message { get; set; }
     public MeResponse? User { get; set; }

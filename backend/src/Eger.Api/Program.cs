@@ -1,5 +1,7 @@
 using System.Text;
 using System.Text.Json;
+using System.Threading.RateLimiting;
+using Eger.Api.Auth;
 using Eger.Api.Middleware;
 using Eger.Api.Security;
 using Eger.Application;
@@ -8,7 +10,9 @@ using Eger.Application.Services;
 using Eger.Infrastructure;
 using Eger.Infrastructure.Mongo;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using MongoDB.Bson;
@@ -32,22 +36,31 @@ BindEnv(builder, "JWT_SECRET", "Jwt:Secret");
 BindEnv(builder, "JWT_ISSUER", "Jwt:Issuer");
 BindEnv(builder, "JWT_AUDIENCE", "Jwt:Audience");
 BindEnv(builder, "TELEGRAM_BOT_TOKEN", "Telegram:BotToken");
+BindEnv(builder, "TELEGRAM_BOT_USERNAME", "Telegram:BotUsername");
 BindEnv(builder, "SMTP_HOST", "Smtp:Host");
 BindEnv(builder, "SMTP_PORT", "Smtp:Port");
 BindEnv(builder, "SMTP_USER", "Smtp:User");
 BindEnv(builder, "SMTP_PASSWORD", "Smtp:Password");
 BindEnv(builder, "SMTP_FROM", "Smtp:From");
+BindEnv(builder, "BREVO_API_KEY", "Brevo:ApiKey");
+BindEnv(builder, "BREVO_FROM", "Brevo:From");
 BindEnv(builder, "CORS_ORIGINS", "Cors:Origins");
 BindEnv(builder, "SEED_ADMIN_EMAIL", "Seed:AdminEmail");
 BindEnv(builder, "SEED_ADMIN_PASSWORD", "Seed:AdminPassword");
+BindEnv(builder, "SWAGGER_ENABLED", "Swagger:Enabled");
 
 var jwtSecret = builder.Configuration["Jwt:Secret"] ?? "";
 if (Encoding.UTF8.GetByteCount(jwtSecret) < 32)
     throw new InvalidOperationException("Jwt:Secret має містити щонайменше 32 байти. Задайте JWT_SECRET.");
+// Ключ із прикладів і appsettings.Development.json відомий усім, тож поза розробкою він заборонений.
+if (!builder.Environment.IsDevelopment() && jwtSecret == "eger-dev-only-change-me-please-32b!")
+    throw new InvalidOperationException("JWT_SECRET має демонстраційне значення. Згенеруйте власний ключ: openssl rand -base64 48");
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddSingleton<IJwtTokenService, JwtTokenService>();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<IAuditContext, HttpAuditContext>();
 
 builder.Services.AddControllers()
     .ConfigureApiBehaviorOptions(options =>
@@ -160,6 +173,35 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
 builder.Services.AddAuthorization();
 
+// API стоїть за nginx, тому справжня IP-адреса клієнта приходить у X-Forwarded-For.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
+// Не більше 10 спроб входу або перевірки коду за хвилину з однієї адреси.
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, token) =>
+    {
+        context.HttpContext.Response.ContentType = "application/json; charset=utf-8";
+        await context.HttpContext.Response.WriteAsync(
+            JsonSerializer.Serialize(new { message = "Забагато спроб. Зачекайте хвилину і спробуйте ще раз." }),
+            token);
+    };
+    options.AddPolicy("auth", httpContext => RateLimitPartition.GetFixedWindowLimiter(
+        httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 10,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0
+        }));
+});
+
 var app = builder.Build();
 
 using (var scope = app.Services.CreateScope())
@@ -172,21 +214,31 @@ using (var scope = app.Services.CreateScope())
     await services.GetRequiredService<IGradeRepository>().EnsureIndexesAsync();
     await services.GetRequiredService<IClassSessionRepository>().EnsureIndexesAsync();
     await services.GetRequiredService<IJournalSheetRepository>().EnsureIndexesAsync();
+    await services.GetRequiredService<IGradeAuditRepository>().EnsureIndexesAsync();
     await services.GetRequiredService<IGradingSettingsRepository>().GetAsync();
+    await services.GetRequiredService<OrphanGradeLinker>().LinkAllAsync();
 
     var adminEmail = app.Configuration["Seed:AdminEmail"] ?? "admin@eger.ua";
-    var adminPassword = app.Configuration["Seed:AdminPassword"] ?? "Admin123!";
+    var adminPassword = app.Configuration["Seed:AdminPassword"] ?? "";
+    if (string.IsNullOrWhiteSpace(adminPassword))
+        throw new InvalidOperationException("Задайте SEED_ADMIN_PASSWORD: пароль початкового адміністратора.");
     await services.GetRequiredService<AdminBootstrap>().EnsureAdminAsync(adminEmail, adminPassword);
     app.Logger.LogInformation("EgerDb готова. Початковий адміністратор: {Email}", adminEmail);
 }
 
+app.UseForwardedHeaders();
 app.UseMiddleware<ExceptionMiddleware>();
-app.UseSwagger();
-app.UseSwaggerUI(options =>
+if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger:Enabled"))
 {
-    options.SwaggerEndpoint("/swagger/v1/swagger.json", "EGER API v1");
-    options.RoutePrefix = "swagger";
-});
+    app.UseSwagger();
+    app.UseSwaggerUI(options =>
+    {
+        options.SwaggerEndpoint("/swagger/v1/swagger.json", "EGER API v1");
+        options.RoutePrefix = "swagger";
+    });
+}
+app.UseRouting();
+app.UseRateLimiter();
 app.UseCors("frontend");
 app.UseAuthentication();
 app.UseAuthorization();

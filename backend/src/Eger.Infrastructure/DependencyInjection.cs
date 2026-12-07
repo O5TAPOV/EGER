@@ -19,7 +19,12 @@ public static class DependencyInjection
         services.AddScoped<IStudentRepository, StudentRepository>();
         services.AddScoped<IProfessorRepository, ProfessorRepository>();
         services.AddScoped<ISubjectRepository, SubjectRepository>();
-        services.AddScoped<IGradeRepository, GradeRepository>();
+        services.AddScoped<GradeRepository>();
+        services.AddScoped<IGradeAuditRepository, GradeAuditRepository>();
+        services.AddScoped<IGradeRepository>(provider => new AuditingGradeRepository(
+            provider.GetRequiredService<GradeRepository>(),
+            provider.GetRequiredService<IGradeAuditRepository>(),
+            provider.GetService<IAuditContext>() ?? new NoAuditContext()));
         services.AddScoped<IClassSessionRepository, ClassSessionRepository>();
         services.AddScoped<IJournalSheetRepository, JournalSheetRepository>();
         services.AddScoped<IGradingSettingsRepository, GradingSettingsRepository>();
@@ -35,8 +40,17 @@ public static class DependencyInjection
         });
         services.AddSingleton<ISessionStore, RedisSessionStore>();
         services.AddSingleton<ITelegramNotifier, TelegramNotifier>();
-        services.AddSingleton<IEmailSender, SmtpEmailSender>();
+        // Якщо задано BREVO_API_KEY, пошта йде через HTTPS API Brevo, інакше через SMTP.
+        services.AddSingleton<SmtpEmailSender>();
+        services.AddSingleton<BrevoEmailSender>();
+        services.AddSingleton<IEmailSender>(provider =>
+        {
+            var brevo = provider.GetRequiredService<BrevoEmailSender>();
+            return brevo.IsConfigured ? brevo : provider.GetRequiredService<SmtpEmailSender>();
+        });
         services.AddSingleton<ITwoFactorService, RedisTwoFactorService>();
+        services.AddSingleton<ILoginChallengeStore, RedisLoginChallengeStore>();
+        services.AddSingleton<ITelegramLinkStore, RedisTelegramLinkStore>();
         services.AddHostedService<TelegramLinkHostedService>();
         return services;
     }

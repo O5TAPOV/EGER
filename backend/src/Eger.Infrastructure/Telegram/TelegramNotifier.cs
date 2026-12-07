@@ -2,7 +2,10 @@ using Eger.Application.Abstractions;
 using Eger.Application.Exceptions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using System.Net;
 using Telegram.Bot;
+using Telegram.Bot.Types.Enums;
+using Telegram.Bot.Types.ReplyMarkups;
 
 namespace Eger.Infrastructure.Telegram;
 
@@ -26,11 +29,18 @@ public class TelegramNotifier : ITelegramNotifier
         if (string.IsNullOrWhiteSpace(token))
             throw new AppException(503, "Telegram-бот не налаштовано. Задайте змінну TELEGRAM_BOT_TOKEN.");
 
-        var text = $"Твій код авторизації в EGER: {code}";
+        // <code> у Telegram копіюється натисканням, а кнопка копіює код у буфер одним дотиком.
+        var safe = WebUtility.HtmlEncode(code);
+        var text =
+            "🔐 <b>Вхід в EGER</b>\n\n" +
+            $"Ваш код: <code>{safe}</code>\n\n" +
+            "Дійсний 5 хвилин і спрацює лише один раз.\n" +
+            "<i>Якщо ви не входили в EGER, проігноруйте це повідомлення.</i>";
+        var keyboard = new InlineKeyboardMarkup(InlineKeyboardButton.WithCopyText("📋 Скопіювати код", code));
         try
         {
             var bot = new TelegramBotClient(token);
-            await bot.SendMessage(parsed, text, cancellationToken: ct);
+            await bot.SendMessage(parsed, text, parseMode: ParseMode.Html, replyMarkup: keyboard, cancellationToken: ct);
         }
         catch (AppException)
         {
