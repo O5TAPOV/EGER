@@ -1,5 +1,6 @@
 using Eger.Application.Abstractions;
 using Eger.Infrastructure.Mail;
+using Eger.Infrastructure.Memory;
 using Eger.Infrastructure.Mongo;
 using Eger.Infrastructure.Redis;
 using Eger.Infrastructure.Security;
@@ -29,28 +30,43 @@ public static class DependencyInjection
         services.AddScoped<IJournalSheetRepository, JournalSheetRepository>();
         services.AddScoped<IGradingSettingsRepository, GradingSettingsRepository>();
         services.AddSingleton<IPasswordHasher, BcryptPasswordHasher>();
-        services.AddSingleton<IConnectionMultiplexer>(_ =>
-        {
-            var connection = configuration["Redis:ConnectionString"];
-            if (string.IsNullOrWhiteSpace(connection))
-                connection = "localhost:6379,abortConnect=false";
-            if (!connection.Contains("abortConnect", StringComparison.OrdinalIgnoreCase))
-                connection += ",abortConnect=false";
-            return ConnectionMultiplexer.Connect(connection);
-        });
-        services.AddSingleton<ISessionStore, RedisSessionStore>();
         services.AddSingleton<ITelegramNotifier, TelegramNotifier>();
-        // Якщо задано BREVO_API_KEY, пошта йде через HTTPS API Brevo, інакше через SMTP.
-        services.AddSingleton<SmtpEmailSender>();
-        services.AddSingleton<BrevoEmailSender>();
-        services.AddSingleton<IEmailSender>(provider =>
+
+        if (configuration.GetValue<bool>("Demo:Enabled"))
         {
-            var brevo = provider.GetRequiredService<BrevoEmailSender>();
-            return brevo.IsConfigured ? brevo : provider.GetRequiredService<SmtpEmailSender>();
-        });
-        services.AddSingleton<ITwoFactorService, RedisTwoFactorService>();
-        services.AddSingleton<ILoginChallengeStore, RedisLoginChallengeStore>();
-        services.AddSingleton<ITelegramLinkStore, RedisTelegramLinkStore>();
+            // Демо для Windows без Docker: Redis не потрібен, а коди 2FA з'являються в консолі.
+            services.AddSingleton<MemoryKeyValueStore>();
+            services.AddSingleton<ISessionStore, MemorySessionStore>();
+            services.AddSingleton<IEmailSender, ConsoleEmailSender>();
+            services.AddSingleton<ITwoFactorService, MemoryTwoFactorService>();
+            services.AddSingleton<ILoginChallengeStore, MemoryLoginChallengeStore>();
+            services.AddSingleton<ITelegramLinkStore, MemoryTelegramLinkStore>();
+        }
+        else
+        {
+            services.AddSingleton<IConnectionMultiplexer>(_ =>
+            {
+                var connection = configuration["Redis:ConnectionString"];
+                if (string.IsNullOrWhiteSpace(connection))
+                    connection = "localhost:6379,abortConnect=false";
+                if (!connection.Contains("abortConnect", StringComparison.OrdinalIgnoreCase))
+                    connection += ",abortConnect=false";
+                return ConnectionMultiplexer.Connect(connection);
+            });
+            services.AddSingleton<ISessionStore, RedisSessionStore>();
+            // Якщо задано BREVO_API_KEY, пошта йде через HTTPS API Brevo, інакше через SMTP.
+            services.AddSingleton<SmtpEmailSender>();
+            services.AddSingleton<BrevoEmailSender>();
+            services.AddSingleton<IEmailSender>(provider =>
+            {
+                var brevo = provider.GetRequiredService<BrevoEmailSender>();
+                return brevo.IsConfigured ? brevo : provider.GetRequiredService<SmtpEmailSender>();
+            });
+            services.AddSingleton<ITwoFactorService, RedisTwoFactorService>();
+            services.AddSingleton<ILoginChallengeStore, RedisLoginChallengeStore>();
+            services.AddSingleton<ITelegramLinkStore, RedisTelegramLinkStore>();
+        }
+
         services.AddHostedService<TelegramLinkHostedService>();
         return services;
     }

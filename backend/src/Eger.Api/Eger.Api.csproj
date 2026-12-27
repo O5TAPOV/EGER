@@ -4,11 +4,19 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Пакет вбудованого MongoDB має однойменні службові файли (ліцензії, version.txt)
+         у кількох папках; під час публікації під конкретну ОС це не помилка. -->
+    <ErrorOnDuplicatePublishOutputFiles>false</ErrorOnDuplicatePublishOutputFiles>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.11" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
+    <!-- Вбудований MongoDB для демо без Docker. Самі файли mongod.exe додаються лише
+         до збірки під Windows (dotnet publish -r win-x64), тож Docker-образ не росте. -->
+    <PackageReference Include="EphemeralMongo.Core" Version="2.0.0" />
+    <PackageReference Include="EphemeralMongo7.runtime.win-x64" Version="2.0.0" Condition="'$(RuntimeIdentifier)' == 'win-x64'" />
+    <PackageReference Include="EphemeralMongo7.runtime.linux-x64" Version="2.0.0" Condition="'$(RuntimeIdentifier)' == 'linux-x64'" />
   </ItemGroup>
 
   <ItemGroup>

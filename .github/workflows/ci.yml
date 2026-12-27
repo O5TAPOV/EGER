@@ -35,3 +35,32 @@ jobs:
         run: npm ci
       - name: Build
         run: npm run build
+
+  # Демоверсія для Windows без Docker: збирається на кожен push і лежить в артефактах прогону.
+  # Для тегу v* (git tag v1.0 && git push origin v1.0) архів ще й публікується в Releases.
+  windows-demo:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build demo
+        run: ./scripts/build-windows-demo.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EGER-demo-windows
+          path: dist-demo/EGER-demo-windows.zip
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-demo/EGER-demo-windows.zip

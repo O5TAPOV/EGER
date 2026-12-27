@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.RateLimiting;
 using Eger.Api.Auth;
+using Eger.Api.Demo;
 using Eger.Api.Middleware;
 using Eger.Api.Security;
 using Eger.Application;
@@ -49,6 +50,19 @@ BindEnv(builder, "SEED_ADMIN_EMAIL", "Seed:AdminEmail");
 BindEnv(builder, "SEED_ADMIN_PASSWORD", "Seed:AdminPassword");
 BindEnv(builder, "SWAGGER_ENABLED", "Swagger:Enabled");
 BindEnv(builder, "FORWARD_LIMIT", "ForwardedHeaders:ForwardLimit");
+BindEnv(builder, "EGER_DEMO", "Demo:Enabled");
+
+var demo = DemoMode.IsEnabled(builder.Configuration);
+if (demo)
+{
+    DemoMode.Configure(builder);
+    // У демо в консолі лишаються тільки попередження й помилки, а також коди входу.
+    builder.Configuration["Logging:LogLevel:Default"] = "Warning";
+    builder.Configuration["Logging:LogLevel:Microsoft.AspNetCore"] = "Warning";
+    builder.Configuration["Logging:LogLevel:Microsoft.AspNetCore.DataProtection"] = "Error";
+    if (string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
+        builder.WebHost.UseUrls("http://localhost:5080");
+}
 
 var jwtSecret = builder.Configuration["Jwt:Secret"] ?? "";
 if (Encoding.UTF8.GetByteCount(jwtSecret) < 32)
@@ -91,7 +105,7 @@ builder.Services.AddSwaggerGen(options =>
     {
         Title = "EGER API",
         Version = "v1",
-        Description = "Educational Grade Evaluation & Reporting — навчальна система оцінювання та звітності"
+        Description = "Electronic Grading and Educational Records — інформаційна система «Деканат»"
     });
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
@@ -229,9 +243,19 @@ using (var scope = app.Services.CreateScope())
         throw new InvalidOperationException("Задайте SEED_ADMIN_PASSWORD: пароль початкового адміністратора.");
     await services.GetRequiredService<AdminBootstrap>().EnsureAdminAsync(adminEmail, adminPassword);
     app.Logger.LogInformation("EgerDb готова. Початковий адміністратор: {Email}", adminEmail);
+
+    // Демо-база щоразу нова, тож одразу заповнюємо її групами, дисциплінами й оцінками.
+    if (demo)
+        await services.GetRequiredService<SeedService>().GenerateAsync();
 }
 
 app.UseForwardedHeaders();
+if (demo)
+{
+    // У демо бекенд сам роздає зібраний фронтенд (папка wwwroot), без nginx.
+    app.UseDefaultFiles();
+    app.UseStaticFiles();
+}
 app.UseMiddleware<ExceptionMiddleware>();
 if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger:Enabled"))
 {
@@ -248,11 +272,32 @@ app.UseCors("frontend");
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
-app.MapGet("/health", async (MongoContext mongo, IConnectionMultiplexer redis) =>
+app.MapGet("/health", async (MongoContext mongo, IServiceProvider provider) =>
 {
     await mongo.Database.RunCommandAsync<BsonDocument>(new BsonDocument("ping", 1));
+    // У демо Redis немає: сесії зберігаються в пам'яті.
+    var redis = provider.GetService<IConnectionMultiplexer>();
+    if (redis is null)
+        return Results.Ok(new { status = "ok", mode = "demo" });
     var pong = await redis.GetDatabase().PingAsync();
     return Results.Ok(new { status = "ok", redisMs = Math.Round(pong.TotalMilliseconds, 1) });
 });
 
+if (demo)
+{
+    // Адреси на кшталт /student чи /admin обробляє React Router, тож віддаємо index.html.
+    app.MapFallbackToFile("index.html");
+    app.Lifetime.ApplicationStarted.Register(() =>
+    {
+        var url = (app.Urls.FirstOrDefault() ?? "http://localhost:5080")
+            .Replace("://+", "://localhost").Replace("://*", "://localhost").Replace("://0.0.0.0", "://localhost");
+        DemoMode.PrintWelcome(url);
+        if (app.Configuration.GetValue("Demo:OpenBrowser", true))
+            DemoMode.OpenBrowser(url);
+    });
+}
+
 app.Run();
+
+// Після зупинки вебсервера гасимо й вбудовану базу демо-режиму.
+DemoMode.StopDatabase();

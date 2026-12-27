@@ -13,3 +13,5 @@ coverage/
 TestResults/
 
 eger-tmp/
+
+dist-demo/

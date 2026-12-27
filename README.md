@@ -4,7 +4,59 @@
 
 Стек: ASP.NET Core 8, MongoDB 7, Redis, React (Vite), Nginx. Чотири сервіси в одній мережі `eger-net`: `eger-mongo`, `eger-redis`, `eger-backend`, `eger-frontend`.
 
-## Запуск
+## Швидкий запуск
+
+Є три способи запуску, залежно від того, де і навіщо запускати систему.
+
+| Де | Як | Що отримуємо |
+|---|---|---|
+| Linux-сервер | `./start.sh` | Повна версія: MongoDB, Redis, nginx, справжня пошта й Telegram, за бажанням HTTPS через Caddy |
+| Windows без Docker | розпакувати `EGER-demo-windows.zip`, запустити `START_EGER.bat` | Демоверсія «щоб потрогати»: усе в одному вікні, нічого не встановлюється |
+| Windows із Docker Desktop | `start-docker.bat` | Та сама повна версія, що й на сервері |
+
+### Linux: `./start.sh`
+
+```bash
+git clone https://github.com/O5TAPOV/EGER.git
+cd EGER
+./start.sh
+```
+
+Скрипт сам:
+1. встановлює Docker через офіційний `get.docker.com`, якщо його немає (спершу питає);
+2. під час першого запуску створює `.env` з випадковими `JWT_SECRET` і `SEED_ADMIN_PASSWORD` і показує пароль адміністратора;
+3. якщо в `.env` задано `EGER_DOMAIN`, додає `docker-compose.prod.yml` (Caddy з HTTPS) і ставить `FORWARD_LIMIT=2`;
+4. збирає й запускає контейнери і чекає, поки система відповість.
+
+Інші команди: `./start.sh stop`, `restart`, `logs`, `status`. Пошту й Telegram для кодів 2FA налаштовують у `.env` (див. «Змінні середовища»).
+
+### Windows без Docker: демоверсія
+
+Архів `EGER-demo-windows.zip` (~80 МБ) збирає GitHub Actions: вкладка **Actions** → останній прогін → артефакт `EGER-demo-windows`. Для тегу `v*` той самий архів з'являється в **Releases**. Зібрати локально на Linux: `./scripts/build-windows-demo.sh`.
+
+Після розпакування в папці лежать лише `START_EGER.bat`, `README.txt` і підпапка `app` з самою програмою. Достатньо двічі клацнути `START_EGER.bat`. Браузер відкриється сам на `http://localhost:5080`.
+
+Демоверсія — це той самий код, запущений у режимі `EGER_DEMO=true`:
+
+| Компонент | Повна версія | Демоверсія |
+|---|---|---|
+| MongoDB | контейнер `eger-mongo` | вбудований `mongod.exe` (пакет EphemeralMongo), запускається й зупиняється разом із програмою |
+| Сесії, коди 2FA | Redis | пам'ять процесу (`Eger.Infrastructure/Memory`) |
+| Фронтенд | nginx у контейнері | бекенд сам роздає зібрані файли з `wwwroot` |
+| Коди 2FA на пошту | SMTP або Brevo | друкуються у вікні консолі |
+| Telegram | бот | не працює (потрібні бот та інтернет) |
+| Дані | зберігаються в томі Docker | створюються наново під час кожного запуску й зникають після закриття вікна |
+| Ключ JWT, пароль адміна | з `.env` | ключ генерується під час кожного запуску, пароль `Admin123!` |
+
+Облікові записи демо: `admin@eger.ua / Admin123!`, `professor@eger.ua / Professor123!`, `anton.ostapov@eger.ua / Student123!`.
+
+Демо не призначене для реальних даних: усе зберігається лише в пам'яті й тимчасових файлах, а паролі загальновідомі.
+
+### Windows із Docker Desktop: `start-docker.bat`
+
+Якщо Docker Desktop працює, `start-docker.bat` створює `.env` (скрипт `scripts/new-env.ps1`), запускає `docker compose up -d --build` і відкриває `http://localhost:8080`. Нижче описано той самий запуск вручну.
+
+## Запуск вручну
 
 Команда `docker` з’являється лише після встановлення [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/). На Windows під час інсталяції залиш WSL 2, запусти Docker Desktop і дочекайся статусу **Running**. Потім закрий термінал і відкрий новий, інакше PowerShell напише, що `docker` не розпізнано.
 
